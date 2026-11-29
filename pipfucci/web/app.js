@@ -12,7 +12,7 @@ const COLORS = ['#7AB0FF', '#F59E5B', '#C59BFF', '#5FD4C4', '#F27FB2', '#B8C46A'
 const S = {
   st: null, view: 'experiment', polling: false, activeCond: null,
   v: { well: null, field: null, frame: 0, layers: new Set(['phase', 'red', 'green', 'bgsub', 'masks']), ids: false, playing: false, sel: null,
-       scatter: null, gg: null, gr: null, timer: null, cells: null, ver: 0, fps: 6 },
+       scatter: null, gg: null, gr: null, timer: null, cells: null, ver: 0, fps: 6, ow: (() => { try { return +localStorage.getItem('mitosight.ow') || 2; } catch (e) { return 2; } })() },
   fig: { data: null, ctx: null, colStyle: 'lines', every: null, log: true, mag: {}, axOpen: {} },
   pop: { metric: 'count_norm', scond: null, data: null, hidden: new Set(), colStyle: 'lines', dist: null },
   sc: { cond: null, sort: 'division', sel: null, data: null },
@@ -175,8 +175,10 @@ function renderJobPill(p) {
     return;
   }
   const pct = Math.round((p.fraction || 0) * 100);
-  const who = p.job === 'remote' ? `For another Mac: ` : p.remote ? `On ${esc(p.where || 'the other Mac')}: ` : '';
-  el.innerHTML = `<button class="pill" id="job-btn" style="cursor:pointer" title="${esc(p.experiment || '')} · ${esc(p.stage || 'Working')}: ${pct}%. Click to see details."><span class="spin-dot" aria-hidden="true"></span>${who}${esc(p.stage || 'Working')} <span class="mono">${pct}%</span><span class="minibar"><div style="width:${pct}%"></div></span></button>`;
+  const waiting = p.remote && p.job !== 'remote' && !p.total && !p.fraction;  // not started on the other Mac yet
+  const who = p.job === 'remote' ? `For another Mac: ` : p.remote && !waiting ? `On ${esc(p.where || 'the other Mac')}: ` : '';
+  const what = waiting ? `Waiting for ${p.where || 'the other Mac'}` : (p.stage || 'Working');
+  el.innerHTML = `<button class="pill" id="job-btn" style="cursor:pointer" title="${esc(p.experiment || '')} · ${esc(p.stage || 'Working')}: ${pct}%. Click to see details."><span class="spin-dot" aria-hidden="true"></span>${who}${esc(what)} <span class="mono">${pct}%</span><span class="minibar"><div style="width:${pct}%"></div></span></button>`;
   $('#job-btn').onclick = () => setView('experiment');
 }
 
@@ -287,7 +289,8 @@ function runCard(e) {
     const where = rm.use
       ? `<div class="small" style="margin-top:4px;color:${rm.online ? 'var(--text2)' : '#F7DFA0'}">${rm.online
         ? `Runs on <strong>${esc(rm.target)}</strong> (seen ${esc(rm.seen)}) through the shared folder. This Mac can be closed; the results appear on both Macs.`
-        : `<strong>${esc(rm.target)}</strong> was last seen ${esc(rm.seen)}. The analysis starts when it is on with Mitosight open. To analyse here instead, choose This Mac in Settings.`}</div>`
+        : `<strong>${esc(rm.target)}</strong> was last seen ${esc(rm.seen)}. The analysis starts when it is on with Mitosight open. To analyse here instead, choose This Mac in Settings.`}${rm.older
+        ? `<br><span style="color:#F7DFA0">${esc(rm.target)} has an older Mitosight (${esc(rm.version)}). Open Mitosight on it and click Update, so both Macs analyse the same way.</span>` : ''}</div>`
       : rm.why ? `<div class="small muted" style="margin-top:4px">${esc(rm.why)}</div>` : '';
     body = `<div class="runbar"><div>${msg}${where}${e.channels_ok ? '' : `<div class="small" style="color:#F7DFA0;margin-top:4px">${esc(e.channels_msg)}</div>`}</div><div style="display:flex;gap:10px;flex-wrap:wrap">${btns}</div></div>`;
     if (p.error) body = `<div class="err">The last run failed: ${esc(p.error)}</div>` + body;
@@ -486,6 +489,11 @@ function renderViewer() {
   const shape = mv.shape || [1040, 1408];
   S.v.shape = shape;
   const scalePct = (50 / s.pixel_um) / shape[1] * 100;
+  // the time label keeps one width (its longest text), so the time bar beside it never moves
+  const hEnd = num(e.hours[nF - 1]);
+  const tChars = Math.max(...e.hours.map((h) => `${num(h)} h / ${hEnd} h`.length));
+  const fChars = `frame ${nF} of ${nF}`.length;
+  const tlabW = `max(${tChars + 1}ch * 14 / 12, ${fChars + 1}ch)`;
   const opts = movies.map((m) => `<option value="${m.well}|${m.field}" ${m.well === S.v.well && m.field === S.v.field ? 'selected' : ''}>${movieLabel(m)}</option>`).join('');
   const layerDefs = [['phase', 'Phase contrast', '#8A929B'], ['green', 'PIP-mVenus', '#3FBF6A'], ['red', 'mCherry-Geminin', '#E5486E'],
     ['bgsub', 'Remove background', '#9CC2FF'], ['masks', 'Nucleus outlines', '#E7E9EC'], ['ids', 'Cell numbers', '#F2C94C'], ['confluence', 'Confluence area', '#5AB8FF']];
@@ -496,7 +504,7 @@ function renderViewer() {
     + `<div class="row-wrap">
       <section class="card tight" style="flex:3 1 560px" aria-label="Image viewer">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-          <div class="legend" role="group" aria-label="Layers">${layers}</div>
+          <div class="legend" role="group" aria-label="Layers">${layers}<select class="input" id="ow" aria-label="Outline thickness" title="How thick the nucleus outlines are drawn" style="height:32px;font-size:12px;padding:0 8px">${[[1, 'Thin outlines'], [2, 'Medium outlines'], [3, 'Thick outlines']].map(([v, n]) => `<option value="${v}" ${S.v.ow === v ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="small muted">Use in results</span>
             <div class="seg" role="group" aria-label="Use this image in results" title="Leave out blurry images. Nothing is re-analysed; they are just left out of the results, figures and exports.">
               <button type="button" data-useres="yes">Yes</button><button type="button" data-useres="image" title="Only this image: this field at this time point (key X)">Not this image</button><button type="button" data-useres="field" title="This field at every time point">Not this field</button><button type="button" data-useres="well" title="Every field of the well, at every time point">Not well ${esc(S.v.well)}</button></div>
@@ -523,8 +531,8 @@ function renderViewer() {
         <div class="scrub">
           <div style="flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:4px"><input type="range" id="scrub" min="0" max="${nF - 1}" step="1" value="${S.v.frame}" aria-label="Time" style="width:100%;flex:none">
             <div class="ex-ticks" id="ex-ticks" aria-hidden="true"></div></div>
-          <div style="display:flex;flex-direction:column;align-items:flex-end;font-family:var(--mono);font-size:12px;color:var(--text2);min-width:120px">
-            <span style="font-size:14px;color:var(--text)" id="t-label"></span><span id="f-label"></span></div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;font-family:var(--mono);font-size:12px;color:var(--text2);flex:none;width:${tlabW}">
+            <span style="font-size:14px;color:var(--text);white-space:nowrap" id="t-label"></span><span style="white-space:nowrap" id="f-label"></span></div>
         </div>
         <div id="exp-panel" class="exp-panel" ${S.v.expOpen ? '' : 'hidden'}></div>
         <div class="ex-list" id="ex-list"></div>
@@ -534,10 +542,13 @@ function renderViewer() {
       </section>
       <div style="flex:2 1 340px;min-width:0;display:flex;flex-direction:column;gap:22px">
         <section class="card tight" aria-labelledby="gate-h">
-          <div class="card-head"><div><h2 id="gate-h">Phase gates</h2><p>Red vs green for every nucleus in this field at <span id="gate-t">0</span> h. Drag a gate line or use the sliders; every cell is reclassified.</p></div>
-            <button class="btn sm" id="auto-gates">Auto</button></div>
+          <div class="card-head"><div><h2 id="gate-h">Phase gates</h2><p id="gate-p">Red vs green for every nucleus in this field at <span id="gate-t">0</span> h.</p></div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+              <div class="seg" role="group" aria-label="How phases are called"><button type="button" data-gm="clusters" title="Machine learning: a Gaussian mixture model finds the G1, S, G2/M and dim groups in all the nuclei of the experiment; each nucleus gets its most likely group">Clusters</button><button type="button" data-gm="lines" title="Two gate lines you set by hand">Lines</button></div>
+              <button class="btn sm" id="auto-gates">Auto</button><button class="btn sm" id="refit" hidden title="Fit the groups again to the nuclei as they are now">Fit again</button></div></div>
           <canvas id="scatter" style="width:100%;aspect-ratio:1.07;border-radius:8px;background:#0F1215;touch-action:none" role="img" aria-label="Scatter of green versus red with gates"></canvas>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px">
+          <div class="small muted" id="gm-info" hidden></div>
+          <div id="gate-sliders" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px">
             <div class="range-row"><label for="gg"><span>Green gate</span><span class="mono muted" id="gg-l"></span></label><input type="range" id="gg" min="0.02" max="1.2" step="0.005"></div>
             <div class="range-row"><label for="gr"><span>Red gate</span><span class="mono muted" id="gr-l"></span></label><input type="range" id="gr" min="0.02" max="1.2" step="0.005"></div>
           </div>
@@ -584,6 +595,7 @@ function renderViewer() {
     if (c.checked) S.v.layers.add(k); else S.v.layers.delete(k);
     loadFrame();
   });
+  $('#ow').onchange = (ev) => { S.v.ow = +ev.target.value; try { localStorage.setItem('mitosight.ow', String(S.v.ow)); } catch (e) { /* private window */ } prefetched.clear(); loadFrame(); };
   const scrub = $('#scrub');
   scrub.oninput = () => goFrame(parseInt(scrub.value, 10));
   $('#f-num').onchange = (ev) => goFrame((parseInt(ev.target.value, 10) || 1) - 1);
@@ -597,6 +609,15 @@ function renderViewer() {
   $('#play').onclick = togglePlay;
   $('#to-pop').onclick = () => setView('population');
   $('#auto-gates').onclick = async () => { try { await api('gates', { auto: true }); S.v.ver++; markSaved(); await refreshState(); loadScatter(); loadFrame(); } catch (err) { fail(err); } };
+  const gating = async (body) => {
+    try {
+      const r = await api('gates', body);
+      if (body.mode && r.mode !== body.mode) toast(`Could not use clusters here: ${r.note || 'the groups did not separate'}. The gate lines are used instead.`, { bad: true });
+      S.v.ver++; markSaved(); await refreshState(); loadScatter(); loadFrame();
+    } catch (err) { fail(err); }
+  };
+  $$('[data-gm]').forEach((b) => b.onclick = () => gating({ mode: b.dataset.gm }));
+  $('#refit').onclick = () => gating({ refit: true });
   const img = $('#frame-img');
   img.onload = () => { if (S.v.playing) S.v.timer = setTimeout(advance, Math.max(0, 1000 / S.v.fps - (performance.now() - S.v.t0))); };
   img.onerror = () => { if (S.v.playing) S.v.timer = setTimeout(advance, 300); };
@@ -738,7 +759,7 @@ function advance() {
 function frameUrl(f) {
   const e = S.st.experiment;
   const layers = Array.from(S.v.layers).sort().join(',');
-  return `/api/frame?well=${S.v.well}&field=${S.v.field}&frame=${f}&layers=${layers}&sel=${encodeURIComponent(S.v.sel || '')}&v=${encodeURIComponent((e.run || '') + '-' + (e.settings.gate_green || 'a') + '-' + (e.settings.gate_red || 'a') + '-' + S.v.ver)}`;
+  return `/api/frame?well=${S.v.well}&field=${S.v.field}&frame=${f}&layers=${layers}&ow=${S.v.ow}&sel=${encodeURIComponent(S.v.sel || '')}&v=${encodeURIComponent((e.run || '') + '-' + (e.settings.gate_green || 'a') + '-' + (e.settings.gate_red || 'a') + '-' + S.v.ver)}`;
 }
 
 const prefetched = new Map();
@@ -885,7 +906,7 @@ function renderExportPanel() {
 async function exportImage() {
   const o = S.v.exp, btn = $('#exp-go');
   const body = { well: S.v.well, field: S.v.field, fmt: o.fmt, scale: o.scale, layers: [...S.v.layers], numbers: !!S.v.ids,
-    time: o.time, bar: o.bar, legend: o.legend, label: o.label, text: o.text, strip: o.when === 'several' && o.strip };
+    time: o.time, bar: o.bar, legend: o.legend, label: o.label, text: o.text, strip: o.when === 'several' && o.strip, outline: S.v.ow };
   if (o.when === 'several') {
     const hs = (o.hours || '').split(/[,;\s]+/).map((x) => parseFloat(x)).filter((x) => Number.isFinite(x));
     if (!hs.length) { toast('Type the hours to export, e.g. 0, 24, 48, 72.'); $('#exp-hours').focus(); return; }
@@ -1010,7 +1031,17 @@ async function loadScatter() {
     const d = await api(`scatter?frame=${S.v.frame}&well=${S.v.well}&field=${S.v.field}`);
     S.v.scatter = d;
     if (S.v.gg == null || !S.v.dragging) { S.v.gg = d.gate_green; S.v.gr = d.gate_red; }
-    const gt = $('#gate-t'); if (gt) gt.textContent = num(S.st.experiment.hours[S.v.frame]);
+    const t = num(S.st.experiment.hours[S.v.frame]);
+    const cl = d.mode === 'clusters';
+    $$('[data-gm]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.gm === (d.wanted === 'clusters' && !cl ? 'lines' : d.mode))));
+    $('#gate-p').innerHTML = cl
+      ? `Red vs green for every nucleus in this field at <span id="gate-t">${t}</span> h. <strong>Clusters</strong> (machine learning): a Gaussian mixture model fitted to all ${(d.n_fit || 0).toLocaleString()} nuclei of the experiment finds the four groups; each nucleus gets its most likely group, and the track smoothing uses how likely each group is. Shading shows where each group wins; rings enclose 95% of each group.`
+      : `Red vs green for every nucleus in this field at <span id="gate-t">${t}</span> h. Drag a gate line or use the sliders; every cell is reclassified.`;
+    $('#gate-sliders').hidden = cl; $('#auto-gates').hidden = cl; $('#refit').hidden = !cl;
+    const info = $('#gm-info');
+    info.hidden = !(cl || d.wanted === 'clusters');
+    info.innerHTML = cl ? `Unsure (no group above 80%): <span class="mono">${(d.unsure || 0).toLocaleString()}</span> of ${d.n.toLocaleString()} nuclei here. <em>Fit again</em> after a new analysis or if the groups look wrong; <em>Lines</em> goes back to the hand-set gates.`
+      : d.wanted === 'clusters' ? `Clusters could not be used (${esc(d.note || 'the groups did not separate')}); the gate lines are used.` : '';
     syncGateUI();
     drawScatter();
   } catch (e) { fail(e); }
@@ -1046,9 +1077,23 @@ function drawScatter() {
   ctx.fillText('PIP-mVenus (green), normalised', (G.x0 + G.x1) / 2, G.h - 8);
   ctx.save(); ctx.translate(13, (G.y0 + G.y1) / 2); ctx.rotate(-Math.PI / 2); ctx.fillText('mCherry-Geminin (red), normalised', 0, 0); ctx.restore();
   const d = S.v.scatter, gg = S.v.gg, gr = S.v.gr;
+  const cl = d.mode === 'clusters';
+  if (cl && d.regions) {  // where each group wins, as a small picture scaled up smoothly
+    const n = Math.round(Math.sqrt(d.regions.length));
+    const off = document.createElement('canvas'); off.width = n; off.height = n;
+    const oc = off.getContext('2d'), im = oc.createImageData(n, n);
+    const rgb = PH_COL.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const o = ((n - 1 - i) * n + j) * 4, c = rgb[d.regions[i * n + j]];
+      im.data[o] = c[0]; im.data[o + 1] = c[1]; im.data[o + 2] = c[2]; im.data[o + 3] = 30;
+    }
+    oc.putImageData(im, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(off, G.sx(0), G.sy(SC.dom), G.sx(SC.dom) - G.sx(0), G.sy(0) - G.sy(SC.dom));
+  }
   const counts = [0, 0, 0, 0];
   for (let i = 0; i < d.r.length; i++) {
-    const k = classify(d.r[i], d.g[i], gr, gg);
+    const k = cl ? d.raw[i] : classify(d.r[i], d.g[i], gr, gg);
     counts[k]++;
     ctx.fillStyle = PH_COL[k];
     ctx.globalAlpha = 0.8;
@@ -1059,9 +1104,18 @@ function drawScatter() {
     ctx.setLineDash([2, 3]); ctx.strokeStyle = '#6B7480';
     ctx.beginPath(); ctx.moveTo(G.sx(d.floor.green), G.y0); ctx.lineTo(G.sx(d.floor.green), G.y1); ctx.moveTo(G.x0, G.sy(d.floor.red)); ctx.lineTo(G.x1, G.sy(d.floor.red)); ctx.stroke();
   }
-  ctx.setLineDash([5, 4]); ctx.strokeStyle = '#E7E9EC'; ctx.lineWidth = 1.4;
-  ctx.beginPath(); ctx.moveTo(G.sx(gg), G.y0); ctx.lineTo(G.sx(gg), G.y1); ctx.moveTo(G.x0, G.sy(gr)); ctx.lineTo(G.x1, G.sy(gr)); ctx.stroke();
-  ctx.setLineDash([]);
+  if (cl && d.ellipses) {
+    ctx.lineWidth = 1.6;
+    d.ellipses.forEach((pts, k) => {
+      ctx.strokeStyle = PH_COL[k]; ctx.beginPath();
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(G.sx(x), G.sy(y)) : ctx.moveTo(G.sx(x), G.sy(y))));
+      ctx.closePath(); ctx.stroke();
+    });
+  } else {
+    ctx.setLineDash([5, 4]); ctx.strokeStyle = '#E7E9EC'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(G.sx(gg), G.y0); ctx.lineTo(G.sx(gg), G.y1); ctx.moveTo(G.x0, G.sy(gr)); ctx.lineTo(G.x1, G.sy(gr)); ctx.stroke();
+    ctx.setLineDash([]);
+  }
   ctx.font = '600 12px -apple-system, system-ui, sans-serif';
   ctx.textAlign = 'right'; ctx.fillStyle = PH_TXT[0]; ctx.fillText('G1', G.x1 - 4, G.y1 - 8);
   ctx.textAlign = 'left'; ctx.fillStyle = PH_TXT[1]; ctx.fillText('S', G.x0 + 8, G.y0 + 14);
@@ -1099,6 +1153,7 @@ function setupGates() {
   gg.onchange = commitGates; gr.onchange = commitGates;
   let drag = null;
   cv.onpointerdown = (ev) => {
+    if (S.v.scatter && S.v.scatter.mode === 'clusters') return;  // no lines to drag
     const G = scGeom(cv); const rect = cv.getBoundingClientRect();
     const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
     const dx = Math.abs(x - G.sx(S.v.gg)), dy = Math.abs(y - G.sy(S.v.gr));
@@ -1111,6 +1166,7 @@ function setupGates() {
     const G = scGeom(cv); const rect = cv.getBoundingClientRect();
     const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
     if (!drag) {
+      if (S.v.scatter && S.v.scatter.mode === 'clusters') { cv.style.cursor = 'default'; return; }
       const near = Math.min(Math.abs(x - G.sx(S.v.gg)), Math.abs(y - G.sy(S.v.gr))) <= 10;
       cv.style.cursor = near ? (Math.abs(x - G.sx(S.v.gg)) < Math.abs(y - G.sy(S.v.gr)) ? 'ew-resize' : 'ns-resize') : 'default';
       return;
@@ -1324,8 +1380,14 @@ async function drawSmallScatters(tps) {
       ctx.fillStyle = PH_COL[c]; ctx.globalAlpha = 0.75;
       ctx.beginPath(); ctx.arc(sx(d.g[k]), sy(d.r[k]), 1.8, 0, 7); ctx.fill();
     }
-    ctx.globalAlpha = 1; ctx.setLineDash([3, 3]); ctx.strokeStyle = '#E7E9EC';
-    ctx.beginPath(); ctx.moveTo(sx(d.gate_green), 4); ctx.lineTo(sx(d.gate_green), h - b); ctx.moveTo(l, sy(d.gate_red)); ctx.lineTo(w - 4, sy(d.gate_red)); ctx.stroke(); ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+    if (d.mode === 'clusters' && d.ellipses) {
+      ctx.lineWidth = 1.2;
+      d.ellipses.forEach((pts, k) => { ctx.strokeStyle = PH_COL[k]; ctx.beginPath(); pts.forEach(([x, y], j) => (j ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y)))); ctx.closePath(); ctx.stroke(); });
+    } else {
+      ctx.setLineDash([3, 3]); ctx.strokeStyle = '#E7E9EC';
+      ctx.beginPath(); ctx.moveTo(sx(d.gate_green), 4); ctx.lineTo(sx(d.gate_green), h - b); ctx.moveTo(l, sy(d.gate_red)); ctx.lineTo(w - 4, sy(d.gate_red)); ctx.stroke(); ctx.setLineDash([]);
+    }
     const n = d.r.length || 1;
     $('#scn-' + i).textContent = 'n = ' + d.n;
     $('#scp-' + i).innerHTML = [0, 1, 2].map((k) => `<span style="color:${PH_TXT[k]};margin-right:10px">${GATE_LABEL[k]} ${Math.round(cnt[k] / n * 100)}%</span>`).join('');
@@ -1884,11 +1946,13 @@ async function renderRemoteSettings(r) {
   const box = $('#remote-set');
   if (!box) return;
   if (!r) { try { r = await api('remote'); } catch (e) { box.innerHTML = ''; return; } }
-  const others = r.workers.filter((w) => w.name !== r.me);
-  const target = others[0];
-  const wl = r.workers.map((w) => `<li><strong>${esc(w.name)}</strong>${w.name === r.me ? ' (this Mac)' : ''} · <span style="color:${w.online ? '#7FD69B' : '#F7DFA0'}">${w.online ? 'on' : 'not seen'}</span>, last seen ${esc(w.seen)}${w.busy ? ' · analysing' : ''} · version ${esc(w.version || '?')}</li>`).join('');
+  const others = r.workers.filter((w) => !w.me);
+  const target = others.find((w) => w.online) || others[0];
+  const vt = (v) => String(v || '0').split('.').map((x) => parseInt(x, 10) || 0);
+  const older = (v) => { const a = vt(v), b = vt(r.version); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
+  const wl = r.workers.map((w) => `<li><strong>${esc(w.name)}</strong>${w.me ? ' (this Mac)' : ''}${w.computer && w.computer !== w.name ? ` <span class="muted">“${esc(w.computer)}”</span>` : ''} · <span style="color:${w.online ? '#7FD69B' : '#F7DFA0'}">${w.online ? 'on' : 'not seen'}</span>, last seen ${esc(w.seen)}${w.busy ? ' · analysing' : w.doing ? ` · busy: ${esc(w.doing)}` : ''} · version ${esc(w.version || '?')}${!w.me && older(w.version) ? ' <span style="color:#F7DFA0">(older: open Mitosight on it and click Update)</span>' : ''}</li>`).join('');
   box.innerHTML = `<h3>Analyse on another Mac</h3>
-    <p class="small muted" style="margin:0 0 10px">Both Macs sync the same OneDrive folder, with the experiments inside it. One Mac (say the Mac mini) does the analyses; the other sends them and both show the results.</p>
+    <p class="small muted" style="margin:0 0 10px">Both Macs sync the same OneDrive folder, with the experiments inside it. One Mac (say the Mac mini) does the analyses; the other sends them and both show the results. This Mac: <strong style="color:var(--text)">${esc(r.me)}</strong>${r.me_computer && r.me_computer !== r.me ? ` (“${esc(r.me_computer)}”)` : ''}.</p>
     <div class="setrow"><div class="lbl"><span><strong style="color:var(--text)">Shared folder</strong></span><span style="word-break:break-all" title="${esc(r.shared || '')}">${r.shared ? esc(prettyCloud(r.shared)) : 'Not set'}${r.shared && !r.shared_ok ? ' (not found on this Mac)' : ''}</span></div>
       <button class="btn sm" id="r-pick">${r.shared ? 'Change…' : 'Choose…'}</button></div>
     <label class="toggle"><input type="checkbox" id="r-worker" ${r.worker ? 'checked' : ''} ${r.shared_ok ? '' : 'disabled'}><span class="t"><strong>Run analyses sent from my other Macs</strong><span>Turn this on for the Mac mini. While on, this Mac stays awake (the screen can still turn off or lock) and analyses what the other Macs send, one at a time. Leave Mitosight open: minimise it rather than closing it.</span></span></label>

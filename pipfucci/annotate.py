@@ -149,6 +149,10 @@ def _unit(cw: int, ch: int, opts: dict) -> float:
     return TEXT_SCALE.get(opts.get("text", "medium"), 1.0) * max(7.0, 0.027 * min(cw, ch))
 
 
+# the viewer's outline choice (thin, medium, thick) in camera pixels for the exported images
+OUTLINE_CAMERA_PX = {1: 0.6, 2: 1.0, 3: 1.6}
+
+
 def raster(p: dict, scale: int, pixel_um: float, opts: dict):
     """PIL image at `scale` times the camera pixels with the annotations drawn at that size."""
     from PIL import Image, ImageDraw
@@ -157,7 +161,7 @@ def raster(p: dict, scale: int, pixel_um: float, opts: dict):
     base = p["base"]
     ch, cw = base.shape[:2]
     img = np.repeat(np.repeat(base, s, axis=0), s, axis=1) if s > 1 else base.copy()
-    lw = max(1, int(round(s * 1.0)))  # outline width, about one camera pixel
+    lw = max(1, int(round(s * OUTLINE_CAMERA_PX.get(opts.get("outline", 2), 1.0))))  # outline width
 
     if p["conf"] is not None:
         conf = _conf_full(p["conf"], p["full_shape"], p["offset"], (ch, cw), s)
@@ -297,7 +301,8 @@ def svg(p: dict, pixel_um: float, opts: dict) -> str:
             parts_out.append(f'<g id="selected-cell" {clip}><path d="{"".join(sel_d)}" fill="none" stroke="#FFFFFF" '
                              f'stroke-width="{4.5 if by_phase else 2.5}" stroke-linejoin="round"/></g>')
         if by_phase:
-            g = "".join(f'<path d="{"".join(ds)}" fill="none" stroke="{_hex(PHASE_RGB[ph])}" stroke-width="1.2" '
+            sw = 1.2 * OUTLINE_CAMERA_PX.get(opts.get("outline", 2), 1.0)
+            g = "".join(f'<path d="{"".join(ds)}" fill="none" stroke="{_hex(PHASE_RGB[ph])}" stroke-width="{sw:.2f}" '
                         f'stroke-linejoin="round"/>' for ph, ds in sorted(by_phase.items()))
             parts_out.append(f'<g id="nucleus-outlines" {clip}>{g}</g>')
 
@@ -345,7 +350,7 @@ def _safe(name: str) -> str:
 def export(exp, well: str, field: int, frames: list[int], layers: set, fmt: str = "png", scale: int = 2,
            numbers: bool = False, select_track: str | None = None, crop_um: float | None = None,
            strip: bool = False, label: str = "field", time: bool = True, bar: bool = True,
-           legend: bool = False, text: str = "medium") -> dict:
+           legend: bool = False, text: str = "medium", outline: int = 2) -> dict:
     """Write annotated images of one field at the given frames into the experiment's results
     folder (Figures/Images). crop_um: a square of that size around the selected cell, following it."""
     import time as _time
@@ -409,7 +414,7 @@ def export(exp, well: str, field: int, frames: list[int], layers: set, fmt: str 
         opts = {"time": f"t = {fmt_hours(h)}" if time else "", "bar": bar and (not strip or n_img == 0),
                 "legend": legend and (not strip or n_img == len(frames) - 1), "text": text,
                 "label": (f"{well} · field {field}" if label == "field" else cond if label == "condition" else ""),
-                "nucleus_px": st.nucleus_px, "uid": n_img}
+                "nucleus_px": st.nucleus_px, "uid": n_img, "outline": int(outline)}
         name = _safe(f"{well} field {field} {fmt_hours(h)}")
         if fmt == "svg":
             doc = svg(p, st.pixel_um, opts)

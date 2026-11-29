@@ -610,7 +610,9 @@ function figScatter(sc, conds, tps, hours, gates) {
       if (d) {
         const n = d.r.length;
         for (let i = 0; i < n; i++) if (d.g[i] >= gx0 && d.g[i] <= gx1 && d.r[i] >= ry0 && d.r[i] <= ry1) s += `<circle cx="${r1(sx(d.g[i]))}" cy="${r1(sy(d.r[i]))}" r="1.3" fill="${[PUB.G1, PUB.S, PUB.G2M, '#999'][d.raw[i]]}" fill-opacity="0.6"/>`;
-        s += `<path d="M${r1(sx(gates.g))} ${y0}V${y0 + cell}M${x0} ${r1(sy(gates.r))}H${x0 + cell}" stroke="#000" stroke-dasharray="4 3"/>`;
+        if (gates.ellipses) {  // clusters: each group's 95% ring
+          s += gates.ellipses.map((pts, k) => `<path d="M${pts.map(([x, y]) => `${r1(sx(x))} ${r1(sy(y))}`).join('L')}Z" fill="none" stroke="${PUB[['G1', 'S', 'G2M', 'Colourless'][k]]}" stroke-width="1"/>`).join('');
+        } else s += `<path d="M${r1(sx(gates.g))} ${y0}V${y0 + cell}M${x0} ${r1(sy(gates.r))}H${x0 + cell}" stroke="#000" stroke-dasharray="4 3"/>`;
         const cnt = d.counts, tot = Math.max(1, d.n);
         s += `<text x="${x0 + cell - 4}" y="${y0 + 12}" font-size="9" text-anchor="end" fill="#000">n=${d.n}</text>`;
         if (!d.n) s += `<text x="${x0 + cell / 2}" y="${y0 + cell / 2}" font-size="10" text-anchor="middle" fill="#888">no cells (image left out?)</text>`;
@@ -880,7 +882,7 @@ async function buildScatterFigure(d) {
   const tps = scatterTps();
   const sc = await scatterData(tps);
   const any = Object.values(sc)[0];
-  const gates = { g: any ? any.gate_green : 0.3, r: any ? any.gate_red : 0.3 };
+  const gates = { g: any ? any.gate_green : 0.3, r: any ? any.gate_red : 0.3, ellipses: any && any.mode === 'clusters' ? any.ellipses : null };
   return () => inFig('fig-g', () => figScatter(sc, scatterConds(d), tps, S.st.experiment.hours, gates));
 }
 

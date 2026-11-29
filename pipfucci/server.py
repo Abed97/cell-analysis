@@ -482,7 +482,8 @@ def export_image(b: dict) -> dict:
     return annotate.export(exp, well, field, frames, layers, fmt=str(b.get("fmt", "png")), scale=int(b.get("scale", 2)),
                            numbers=bool(b.get("numbers")), select_track=b.get("sel") or None, crop_um=crop,
                            strip=bool(b.get("strip")), label=str(b.get("label", "field")), time=bool(b.get("time", True)),
-                           bar=bool(b.get("bar", True)), legend=bool(b.get("legend")), text=str(b.get("text", "medium")))
+                           bar=bool(b.get("bar", True)), legend=bool(b.get("legend")), text=str(b.get("text", "medium")),
+                           outline=int(b.get("outline") or 2))
 
 
 def export_montage(b: dict) -> dict:
@@ -628,8 +629,18 @@ def start_remote_worker() -> None:
         if STATE.exp is not None and Path(STATE.exp.folder) == Path(folder).resolve():
             STATE.exp = Experiment(folder)
 
+    def doing():
+        p = STATE.progress
+        if not p.get("running"):
+            return None
+        what = {"analysis": "an analysis", "remask": "new confluence masks", "remeasure": "measuring",
+                "retrack": "tracking", "remote": "an analysis from another Mac"}.get(p.get("job"), "an analysis")
+        if p.get("remote") and p.get("job") != "remote":
+            return f"waiting for {p.get('where') or 'another Mac'}"
+        return f"{what} of {p.get('experiment')}" if p.get("experiment") else what
+
     STATE.remote_worker = remote.WorkerLoop(busy, lambda n, fn, label: STATE.start_job(n, fn, label=label),
-                                            STATE.cancel, done, alive=lambda: not STATE.retired)
+                                            STATE.cancel, done, alive=lambda: not STATE.retired, doing=doing)
     STATE.remote_worker.start()
 
 
@@ -639,7 +650,9 @@ def remote_state() -> dict:
     pr = remote.prefs()
     shared = remote.shared_dir(pr["shared"])
     w = STATE.remote_worker
-    return {"me": remote.computer_name(), "shared": pr["shared"], "shared_ok": shared is not None,
+    hw = remote.hardware()
+    return {"me": hw["name"], "me_id": hw["id"], "me_computer": hw["computer"], "version": __version__,
+            "shared": pr["shared"], "shared_ok": shared is not None,
             "shared_name": shared.name if shared else None, "run_on": pr["run_on"], "worker": pr["worker"],
             "workers": remote.workers(shared), "plan": remote.plan_info(STATE.exp),
             "working_on": getattr(w, "current", None)}
@@ -827,9 +840,10 @@ class Handler(BaseHTTPRequestHandler):
             if ep == "frame":
                 exp = need_exp()
                 layers = set((q.get("layers") or "phase,red,green,masks").split(","))
-                arr = render.composite(exp, q["well"], int(q["field"]), int(q["frame"]), layers, q.get("sel") or None)
+                arr = render.composite(exp, q["well"], int(q["field"]), int(q["frame"]), layers, q.get("sel") or None,
+                                       outline_px=int(q.get("ow") or 2))
                 # cacheable: the page puts a version in the address that changes with gates and results
-                return self._send(200, render.encode(arr, "JPEG", 88), "image/jpeg",
+                return self._send(200, render.encode(arr, "JPEG", 88, sharp_colour="masks" in layers), "image/jpeg",
                                   {"Cache-Control": "private, max-age=900"})
             if ep == "montage":
                 exp = need_results()
@@ -915,7 +929,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"result": r, "state": state()})
             if ep == "gates":
                 exp = need_results()
-                if b.get("auto"):
+                if b.get("mode") in ("lines", "clusters"):
+                    exp.update_settings({"gate_mode": b["mode"]})
+                elif b.get("refit"):  # fit the groups again to the nuclei as they are now
+                    exp.settings.gmm = None
+                    exp.classify()
+                    exp._save_results()
+                    exp.save()
+                elif b.get("auto"):
                     exp.settings.gate_green = None
                     exp.settings.gate_red = None
                     exp.classify()
@@ -923,7 +944,9 @@ class Handler(BaseHTTPRequestHandler):
                     exp.save()
                 else:
                     exp.update_settings({k: b[k] for k in ("gate_green", "gate_red") if k in b})
-                return self._json({"gate_green": exp.settings.gate_green, "gate_red": exp.settings.gate_red})
+                return self._json({"gate_green": exp.settings.gate_green, "gate_red": exp.settings.gate_red,
+                                   "mode": exp.meta.get("gating", "lines"), "wanted": exp.settings.gate_mode,
+                                   "note": exp.meta.get("gmm_note")})
             if ep == "run":
                 return self._json(run_analysis())
             if ep == "retrack":

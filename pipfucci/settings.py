@@ -75,6 +75,10 @@ class Settings:
     parental_well: str | None = None
     gate_green: float | None = None  # in normalised units
     gate_red: float | None = None
+    # how nuclei get their phase: "clusters" (a Gaussian mixture fitted to all nuclei, machine
+    # learning) or "lines" (the two gates); gmm is the fitted mixture (None: fit at the next call)
+    gate_mode: str = "clusters"
+    gmm: dict | None = None
     experiment_name: str = ""
     linked: list = field(default_factory=list)  # other analysed experiment folders shown alongside this one
     # left out of results (blurry): a well "B2", a field "B2_1" (every time point) or one image "B2_1@12" (frame 12)
@@ -194,6 +198,8 @@ class Settings:
     def from_dict(cls, d: dict) -> "Settings":
         known = {f for f in cls.__dataclass_fields__}
         clean = {k: v for k, v in (d or {}).items() if k in known}
+        if d and "gate_mode" not in d and d.get("gate_green") is not None:
+            clean["gate_mode"] = "lines"  # analysed before clusters existed: keep her gates
         s = cls(**clean)
         s.validate()
         return s
@@ -310,6 +316,13 @@ class Settings:
         self.linked = [str(p) for p in dict.fromkeys(self.linked) if isinstance(p, str) and p]
         if self.method not in ("classic", "cellpose"):
             self.method = "classic"
+        if self.gate_mode not in ("lines", "clusters"):
+            self.gate_mode = "clusters"
+        if self.gmm is not None:
+            from .phases import gmm_valid
+
+            if not gmm_valid(self.gmm):
+                self.gmm = None
         for gate in ("gate_green", "gate_red"):
             v = getattr(self, gate)
             if v is not None:

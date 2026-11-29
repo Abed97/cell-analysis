@@ -28,7 +28,7 @@ SEG_KEYS = {"channel_map", "nucleus_um", "pixel_um", "sensitivity", "method", "b
 TRACK_KEYS = {"interval_min", "max_speed_um_h", "max_gap_h", "colourless_h"}
 MEASURE_KEYS = {"min_object_um2"}  # only the confluence / colony numbers: re-measured from saved masks
 MASK_KEYS = {"conf_sensitivity", "conf_bridge_um", "conf_adjust_um"}  # confluence masks: redrawn from the images
-CLASSIFY_KEYS = {"smoothing_h", "gate_green", "gate_red", "parental_well"}
+CLASSIFY_KEYS = {"smoothing_h", "gate_green", "gate_red", "parental_well", "gate_mode", "gmm"}
 
 
 CHUNK = 6  # frames per parallel job
@@ -467,6 +467,7 @@ class Experiment:
             self.stale = None
             self.flags = {}
             self.save_flags()
+            self.settings.gmm = None  # new nuclei: the groups are fitted to them afresh
             self.classify()
             self._swap_masks()
             self._save_results()
@@ -683,8 +684,20 @@ class Experiment:
                 s.gate_green = round(ph.auto_gate(g[fm_real], floor["green"] if floor else None), 3)
             if s.gate_red is None:
                 s.gate_red = round(ph.auto_gate(r[fm_real], floor["red"] if floor else None), 3)
-            c["raw"] = ph.raw_calls(r, g, s.gate_red, s.gate_green)
-            em = ph.emissions(r, g, s.gate_red, s.gate_green)
+            gating = "lines"
+            if s.gate_mode == "clusters":
+                if s.gmm is None:
+                    s.gmm, note = ph.fit_gmm(r[fm_real], g[fm_real], s.gate_red, s.gate_green)
+                    self.meta["gmm_note"] = note
+                if s.gmm is not None:
+                    gating = "clusters"
+            if gating == "clusters":
+                c["raw"] = ph.gmm_calls(s.gmm, r, g)
+                em = ph.gmm_emissions(s.gmm, r, g)
+            else:
+                c["raw"] = ph.raw_calls(r, g, s.gate_red, s.gate_green)
+                em = ph.emissions(r, g, s.gate_red, s.gate_green)
+            self.meta["gating"] = gating
             smoothed = np.zeros(len(c), dtype=np.int8)
             for _, sub in c.groupby(["well", "field"], sort=False):
                 idx = sub.index.values
@@ -696,6 +709,7 @@ class Experiment:
             c["call"] = np.where(c["raw"].values == 3, 3, smoothed).astype(np.int8)
             self.meta["scales"] = scales
             self.meta["floor"] = floor
+            self.class_ver = getattr(self, "class_ver", 0) + 1
             self._build_tracks()
             self.save()
 

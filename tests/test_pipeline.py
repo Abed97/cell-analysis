@@ -1,4 +1,5 @@
 import sys
+import json
 from pathlib import Path
 
 import numpy as np
@@ -57,10 +58,13 @@ def test_outputs(exp):
 
 
 def test_gate_change_reclassifies(exp):
+    mode = exp.settings.gate_mode
+    exp.update_settings({"gate_mode": "lines"})
     before = exp.cells["raw"].copy()
     exp.update_settings({"gate_green": 0.9})
     assert (exp.cells["raw"] != before).any()
     exp.update_settings({"gate_green": None})
+    exp.update_settings({"gate_mode": mode})
 
 
 def test_retrack(exp):
@@ -642,3 +646,74 @@ def test_no_reporter_settings_are_validated():
     s.update({"no_reporter_pct": "x", "no_reporter_min_h": 5000})
     assert s.no_reporter_pct == 90 and s.no_reporter_min_h == 1000
     assert Settings.from_dict({}).no_reporter_pct == 90  # older experiments get the default
+
+
+def _truth_phase(exp):
+    """The demo's true phase (0 G1, 1 S, 2 G2/M) per detected nucleus, -1 when unknown or colourless."""
+    import pandas as pd
+    from scipy.spatial import cKDTree
+
+    gt = pd.read_csv(exp.folder / "_ground_truth" / "cells.csv")
+    c = exp.cells
+    out = np.full(len(c), -1)
+    real = c[~c["interp"].values.astype(bool)]
+    for (w, f, fr), sub in real.groupby(["well", "field", "frame"]):
+        g = gt[(gt.well == w) & (gt.field == f) & (gt.frame == fr)]
+        if not len(g):
+            continue
+        d, i = cKDTree(g[["x", "y"]].values).query(sub[["x", "y"]].values)
+        ok = (d < 6) & ~g.colourless.values[i].astype(bool)
+        out[sub.index[ok]] = g.phase.map({"G1": 0, "S": 1, "G2": 2, "M": 2}).values[i[ok]]
+    return out
+
+
+def test_clusters_call_phases_at_least_as_well_as_lines(exp):
+    from pipfucci import phases as ph
+
+    truth = _truth_phase(exp)
+    known = truth >= 0
+    s = exp.settings
+    acc = {}
+    try:
+        for mode in ("lines", "clusters"):
+            s.gate_mode, s.gmm = mode, None
+            exp.classify()
+            acc[mode] = (exp.cells["phase"].values[known] == truth[known]).mean()
+        assert exp.meta["gating"] == "clusters" and ph.gmm_valid(s.gmm) and ph.gmm_check(s.gmm) is None
+        assert acc["clusters"] >= acc["lines"] - 0.01, acc
+        print("smoothed phase accuracy", acc)
+        # the groups travel with the settings (to the other Mac too) and are used as they are
+        from pipfucci.settings import Settings
+
+        s2 = Settings.from_dict(json.loads(json.dumps(s.to_dict())))
+        assert s2.gate_mode == "clusters" and s2.gmm == s.gmm
+        calls = ph.gmm_calls(s.gmm, exp.cells["r_n"].values, exp.cells["g_n"].values)
+        assert (calls == exp.cells["raw"].values).all()
+        em = ph.gmm_emissions(s.gmm, exp.cells["r_n"].values[:50], exp.cells["g_n"].values[:50])
+        assert np.allclose(em.sum(1), 1) and em.min() > 0
+        sc = analysis.scatter(exp, 5, exp.cells["well"].iloc[0], 1)
+        assert sc["mode"] == "clusters" and len(sc["regions"]) == 72 * 72 and len(sc["ellipses"]) == 4
+    finally:
+        s.gate_mode, s.gmm = "lines", None
+        exp.classify()
+
+
+def test_cluster_settings_and_fallback():
+    from pipfucci import phases as ph
+    from pipfucci.settings import Settings
+
+    assert Settings().gate_mode == "clusters"  # new experiments
+    assert Settings.from_dict({"gate_green": 0.4, "gate_red": 0.3}).gate_mode == "lines"  # analysed before: kept
+    assert Settings.from_dict({"gate_mode": "x", "gmm": {"means": [1, 2]}}).gmm is None
+    m, note = ph.fit_gmm(np.random.rand(50), np.random.rand(50), 0.3, 0.4)
+    assert m is None and "too few" in note
+    # four clear groups are found where PIP-FUCCI puts them
+    rng = np.random.default_rng(1)
+    pts = {0: (0.8, 0.1), 1: (0.12, 0.6), 2: (0.6, 0.8), 3: (0.1, 0.08)}
+    g = np.concatenate([rng.normal(gx, 0.04, 800).clip(0) for gx, _ in pts.values()])
+    r = np.concatenate([rng.normal(rx, 0.04, 800).clip(0) for _, rx in pts.values()])
+    truth = np.repeat(np.arange(4), 800)
+    m, note = ph.fit_gmm(r, g, 0.35, 0.4)
+    assert m is not None and (ph.gmm_calls(m, r, g) == truth).mean() > 0.97
+    rings = ph.gmm_ellipses(m)
+    assert len(rings) == 4 and all(len(x) == 48 for x in rings)

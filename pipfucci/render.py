@@ -109,9 +109,11 @@ def live_cell_mask(exp, well, field, frame, phase=None):
 
 
 def composite(exp, well: str, field: int, frame: int, layers: set, select_track: str | None = None,
-              max_width: int = 1600) -> np.ndarray:
+              max_width: int = 1600, outline_px: int = 2) -> np.ndarray:
     """Layers: phase, red, green, bgsub (background removed from red/green), masks (nuclei
-    outlined by phase call), confluence (area counted as covered by cells)."""
+    outlined by phase call, outline_px pixels thick, inside the nucleus), confluence (area counted
+    as covered by cells)."""
+    outline_px = int(min(4, max(1, outline_px)))
     meta = exp.meta.get("movies", {}).get(f"{well}_{field}", {})
     bgsub = "bgsub" in layers
     ranges = meta.get("ranges", {}) if bgsub else {}
@@ -177,13 +179,19 @@ def composite(exp, well: str, field: int, frame: int, layers: set, select_track:
                     lut[lbl] = np.array(col) / 255.0
                     if select_track and trk == select_track:
                         sel_lut[lbl] = True
-            er = ndi.grey_erosion(lab, size=3)
-            edge = (lab != er) & (lab > 0)
+            # inside each nucleus, so neighbours' outlines never merge; a touching neighbour counts as edge
+            er = ndi.grey_erosion(lab, size=2 * outline_px + 1)
+            di = ndi.grey_dilation(lab, size=2 * outline_px + 1)
+            edge = ((lab != er) | (lab != di)) & (lab > 0)
             if "masks" in layers:
+                if outline_px >= 2:  # a thin dark edge just outside, so the outline stands out on any colour
+                    fg = lab > 0
+                    halo = ndi.binary_dilation(fg) & ~fg
+                    rgb[halo] *= 0.25
                 rgb[edge] = lut[lab[edge]]
             if select_track and sel_lut.any():
                 sel = sel_lut[lab]
-                ring = ndi.binary_dilation(sel, iterations=3) & ~ndi.binary_dilation(sel, iterations=1)
+                ring = ndi.binary_dilation(sel, iterations=2 + outline_px) & ~ndi.binary_dilation(sel, iterations=outline_px)
                 rgb[ring] = 1.0
     if rgb.shape[1] > max_width:
         f = max_width / rgb.shape[1]
@@ -191,13 +199,13 @@ def composite(exp, well: str, field: int, frame: int, layers: set, select_track:
     return (rgb * 255).astype(np.uint8)
 
 
-def encode(arr: np.ndarray, fmt: str = "JPEG", quality: int = 90) -> bytes:
+def encode(arr: np.ndarray, fmt: str = "JPEG", quality: int = 90, sharp_colour: bool = False) -> bytes:
     from PIL import Image
 
     buf = _io.BytesIO()
     im = Image.fromarray(arr)
-    if fmt == "JPEG":
-        im.save(buf, format="JPEG", quality=quality)
+    if fmt == "JPEG":  # sharp_colour: full colour resolution, so thin coloured outlines stay crisp
+        im.save(buf, format="JPEG", quality=quality, subsampling=0 if sharp_colour else -1)
     else:
         im.save(buf, format="PNG", compress_level=3)
     return buf.getvalue()

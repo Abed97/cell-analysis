@@ -71,6 +71,13 @@ def selftest() -> int:
         rm = annotate.track_montage(exp, key, n=6, fmt="tif")  # one cell over time, for the track card
         assert Path(rm["path"]).stat().st_size > 1000 and rm["columns"] >= 1
         assert len(analysis.no_reporter(exp)) == len(exp.cells)
+        print("phases called by:", exp.meta.get("gating"), "-", exp.meta.get("gmm_note"), flush=True)
+        assert exp.meta.get("gating") == "clusters", exp.meta.get("gmm_note")
+        from . import remote
+
+        hw = remote.hardware()  # the name the other Macs see: model and chip, from System Information
+        print("this Mac:", hw["name"], "| named", hw["computer"], "| id", hw["id"][:8] + "…", flush=True)
+        assert hw["id"] and hw["name"]
         import numpy as np
 
         from . import stats  # box-plot statistics: scipy's tests in the bundle (Tukey, Dunnett, ...)

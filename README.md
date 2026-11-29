@@ -56,7 +56,9 @@ affected; they live next to the images.
    arrow keys; Shift + arrow jumps five frames, Space plays). Layers: background removed,
    nucleus outlines coloured by phase, **cell numbers** (the track number of every cell), and
    the confluence area. Click a cell to select it and follow it through the movie, then open it
-   in Single cells or in its family tree. Set the two gates on the red-vs-green scatter.
+   in Single cells or in its family tree. Outlines can be thin, medium or thick (medium by
+   default, with a thin dark edge so they show on any colour); exported images follow the choice.
+   **Phase gates**: *Clusters* (the default for new experiments) or *Lines* (see below).
 3. **Population** – phase fractions over time (G1, S, G2/M and Colourless), cell number and
    confluence (mean ± SEM across wells), and red-vs-green plots at selected timepoints.
 4. **Single cells** – track heatmap, per-cell image montage and traces, phase durations, a
@@ -144,6 +146,18 @@ Mac's "I'm here" note are small files in "Mitosight jobs" inside the shared fold
 one Mac only so OneDrive never has to merge two versions. Experiments outside the shared folder are
 analysed on the Mac they are opened on.
 
+Each Mac is told apart by its hardware (its hardware UUID) and shown by its model and chip, from
+System Information: "Mac mini (M4)", "MacBook Air (M1)". Earlier versions used the name in System
+Settings, so two Macs with the same name (one set up from the other) each took the other's requests
+for its own and the analysis stayed at 0%. The request lists the experiment's images; the Mac mini
+waits until every one has arrived through OneDrive at full size, then downloads the ones that are
+only in the cloud, with progress (*Waiting for the images…*, *Downloading the images onto Mac mini…*),
+so it never analyses half-synced folders. While a request waits, the MacBook says why: OneDrive has
+not brought it over yet, the Mac mini is busy with something else, or it has not been seen. A Mac
+mini on an older Mitosight is flagged (open Mitosight on it and click Update). The Mac mini no
+longer follows the MacBook's request itself when the experiment is open on it (that kept it busy
+waiting for itself).
+
 **Exporting annotated images for a paper or talk:** in Segment & gate, *Export image* saves the
 image on screen with the layers that are on (nucleus outlines coloured by phase, cell numbers,
 confluence area) plus time, scale bar, a label and an optional phase legend, drawn from the full
@@ -226,8 +240,20 @@ groups the files and lets you confirm which group is which channel.
   parent assignments are flagged for review rather than forced. Cells with neither reporter on
   (just after division, early G1) are followed on phase contrast for up to a set time and shown
   as "Colourless", so tracks are not broken there.
-- **Phase calls**: raw calls from the two gates, then smoothing per track that enforces
-  G1 → S → G2/M, so cells don't flicker between phases.
+- **Phase calls**: raw calls, then smoothing per track that enforces G1 → S → G2/M, so cells
+  don't flicker between phases. Raw calls come from **clusters** (machine learning, the default
+  for new experiments) or the two gate **lines**. Clusters: a Gaussian mixture model (MAP-EM, in
+  numpy) with four groups, G1, S, G2/M and dim, fitted to up to 40,000 nuclei of the whole experiment
+  on √green vs √red. The groups start from the gate quadrants and a weak prior keeps them there when
+  a group is small (few G2/M cells); the dim group is tied to "both reporters off" (green as low as
+  in S cells, red as low as in G1 cells), because a free dim group grows into a catch-all between
+  the others. A fit with groups in the wrong place is rejected and the lines are used (the scatter
+  says so). Each nucleus gets its most likely group; the track smoothing uses the groups'
+  probabilities (flattened, so it can still overrule a noisy frame). The fit is saved with the
+  settings, re-fitted after each new analysis, and *Fit again* re-fits on demand. On the synthetic
+  demo with known phases, clusters called 94.8% of phases right after smoothing against 91.3% for
+  the lines, and no coloured cell was called colourless (1.9% with lines). Experiments analysed
+  before keep their lines until switched.
 - **Censoring**: phases that start before the movie, end after it, or touch the field edge are
   left out of durations. Every duration carries ± one frame interval. Statistics belong at the
   well / biological-replicate level; single-cell distributions are descriptive.

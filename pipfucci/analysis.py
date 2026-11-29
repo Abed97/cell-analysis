@@ -71,7 +71,7 @@ def no_reporter(exp: Experiment, pct: float | None = None, min_h: float | None =
     min_h = float(s.no_reporter_min_h if min_h is None else min_h)
     if c is None or not len(c):
         return np.zeros(0, bool)
-    key = (round(pct, 4), round(min_h, 4), id(c), len(c), s.gate_red, s.gate_green, s.smoothing_frames,
+    key = (round(pct, 4), round(min_h, 4), id(c), len(c), getattr(exp, "class_ver", 0), s.smoothing_frames,
            s.interval_min, id(exp.tracks), len(exp.tracks) if exp.tracks is not None else 0)
     if getattr(exp, "_nr_key", None) == key:
         return exp._nr_val
@@ -261,7 +261,25 @@ def scatter(exp: Experiment, frame: int, well: str | None = None, field: int | N
         "gate_green": exp.settings.gate_green,
         "gate_red": exp.settings.gate_red,
         "floor": exp.meta.get("floor"),
+        **_gating(exp, sub, n),
     }
+
+
+def _gating(exp: Experiment, sub, n: int) -> dict:
+    """For the scatter: how the phases are called, and with clusters, where each group wins, the
+    groups' outlines and how many nuclei here are unsure (no group above 80%)."""
+    s = exp.settings
+    out = {"mode": exp.meta.get("gating", "lines"), "wanted": s.gate_mode, "note": exp.meta.get("gmm_note")}
+    if out["mode"] == "clusters" and s.gmm:
+        from . import phases as ph
+
+        out["regions"] = ph.gmm_regions(s.gmm)
+        out["ellipses"] = ph.gmm_ellipses(s.gmm)
+        out["n_fit"] = s.gmm.get("n")
+        if len(sub):
+            p = ph.gmm_posteriors(s.gmm, sub["r_n"].values, sub["g_n"].values)
+            out["unsure"] = int(round((p.max(axis=1) < 0.8).mean() * n))
+    return out
 
 
 def _segments(states: np.ndarray, frames: np.ndarray):
