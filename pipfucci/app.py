@@ -71,6 +71,14 @@ def selftest() -> int:
         rm = annotate.track_montage(exp, key, n=6, fmt="tif")  # one cell over time, for the track card
         assert Path(rm["path"]).stat().st_size > 1000 and rm["columns"] >= 1
         assert len(analysis.no_reporter(exp)) == len(exp.cells)
+        from . import focus, learn, survival  # blur check, debris learning, Kaplan–Meier
+
+        assert focus.measured(exp) and isinstance(focus.suggestions(exp), list)
+        km = survival.km_figure([exp])
+        assert len(km["phases"]) == 3 and "Kaplan" in survival.to_csv(km)
+        assert not learn.summary(exp)["ready"]
+        print("checks: blur scored,", sum(c["n"] for p in km["phases"] for c in p["conditions"]), "phases in Kaplan–Meier",
+              flush=True)
         print("phases called by:", exp.meta.get("gating"), "-", exp.meta.get("gmm_note"), flush=True)
         assert exp.meta.get("gating") == "clusters", exp.meta.get("gmm_note")
         from . import remote

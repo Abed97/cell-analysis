@@ -121,6 +121,20 @@ Shorter wholly colourless stretches count as transitions, because they look the 
 parts add up to Colourless; both are in the Prism tables and the summary, and the per-cell table
 has a `no_reporter` column.
 
+**Time in each phase with the cut-off cells (Kaplan–Meier)** (Figures, under the duration box
+plots): the box plots use only phases seen from start to end, and long phases are cut off by the
+end of the movie (or the cell is lost) more often, so their medians lean short, most for the
+conditions with the longest phases. This figure uses every phase whose start was seen; one still
+going when the movie ended counts as "at least this long" (a tick on the curve). Curves show the
+share of cells still in the phase against hours since it began, with 95% bands (Greenwood, log-log),
+per phase and condition; the median is where a curve crosses 50% (with its 95% CI, or "not
+reached"). Conditions are compared with the log-rank test and pairwise log-rank tests (Holm; each
+vs the control when one is chosen). Every cell counts here (descriptive: cells of one well are not
+independent). A table, the methods text and *Save table (CSV)* (curves, numbers at risk, medians,
+tests) are under the figure; *Export all* saves the table too. The estimates and tests give the
+same numbers as the lifelines package. On the 3-condition test data, the slowest condition's median
+G1 was 19.5 h with the cut-off cells against 11.5 h from complete phases only.
+
 **G1 arrest** (Figures › *Cells in G1 arrest*): the percent of cells that stay in G1 for at least
 the time set in the figure's header (22 h by default). A cell seen in G1 that long counts as
 arrested, also when its G1 began before the movie or was still going at the end; a cell whose
@@ -167,6 +181,36 @@ or SVG for Illustrator/Inkscape/Affinity (the image embedded unchanged, every ou
 label a separate vector layer). *Several* time points export one image each and can also be
 joined into one strip; *Follow the selected cell* crops a square around a cell and then its
 daughters, for a filmstrip of one cycle. Files go to the experiment folder, Figures › Images.
+
+**Checks** (Segment & gate, right column):
+- **Blurry images.** Every image gets a sharpness score from its phase contrast (fine detail
+  relative to brightness), measured during the analysis; an image under 60% (adjustable) of the
+  median sharpness of the five images on either side of it in the same field is suggested. They
+  are listed (click one to look at it) and marked in amber on the time bar; *Leave out* (or *Leave
+  all out*) excludes them as *Not this image* does, *Fine* stops the suggestion. Experiments
+  analysed before have a *Check the images* button that scores them once. On a demo with five
+  images blurred on purpose, all five were found and nothing else.
+- **Suggested removals, learned from yours.** After 8 removals by hand, a small model (logistic
+  regression on each object's size, red and green brightness, how concentrated the brightness is,
+  and over its track how long it is followed, how far and how straight it moves, how much its size
+  changes, how many phases it goes through and how often it is colourless; with the squares of
+  these, removed and kept objects weighted equally) suggests more objects like the ones removed. It
+  is tested by leaving whole tracks out in turn: the card says how many of her removals it found
+  among objects it had not seen, and what share of the other objects it flagged. Suggestions are
+  pink dashed circles; *Review next* jumps to each (at the image where it looks most like debris),
+  where *Remove in every image* or *Not debris* (which it learns from too) decide; *Remove the n
+  here* and *Remove all* (click twice) take them out at once; the threshold is adjustable. On a
+  demo with debris specks, taught 20 of 40 debris tracks, it found 14 of the 20 others and
+  suggested no real cell.
+
+**Speed.** Graphs and statistics are kept once computed, under a fingerprint of the results,
+settings and flags of every experiment shown, so going back to a page costs nothing and two
+requests for the same answer share one computation. When nothing else is going on, the app
+computes in the background what Figures, Single cells and the checks will ask for. The duration
+tables come from one vectorised pass over all phase segments, and Tukey's critical value is
+worked out once per number of groups and degrees of freedom (the same numbers as scipy). Figures
+draws as soon as its data are in and fills in the statistics after; on the 3-condition test data it
+opens in about 0.4 s (about 4 s before).
 
 **Removing objects by hand:** in Segment & gate, click something that was counted wrongly
 (debris, a bright spot, a double count). *Remove here* (or the **Delete** key) leaves that nucleus

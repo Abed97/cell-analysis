@@ -198,10 +198,32 @@ def render(snap, shape, nucleus_px, rng, frame_idx, green_bg=None, autofluor=0.0
     return to16(red), to16(green), to16(phase)
 
 
+def _add_specks(red, green, phase, specks, fi, nucleus_px):
+    """Debris: small, very bright in both channels, a dark dot in phase contrast; never moves."""
+    h, w = red.shape
+    out = [a.astype(np.float64) for a in (red, green, phase)]
+    rad = nucleus_px * 0.28
+    for x, y, d0, amp in specks:
+        if fi < d0:
+            continue
+        k = int(rad * 4)
+        x0, x1, y0, y1 = max(0, int(x) - k), min(w, int(x) + k + 1), max(0, int(y) - k), min(h, int(y) + k + 1)
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        prof = np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * rad * rad))
+        out[0][y0:y1, x0:x1] += prof * 2600 * amp * 0.9
+        out[1][y0:y1, x0:x1] += prof * 2600 * amp
+        out[2][y0:y1, x0:x1] -= prof * 260
+    return tuple(np.clip(a, 0, 65535).astype(np.uint16) for a in out)
+
+
 def make_demo(out_dir: str | Path, wells: dict | None = None, fields: int = 1, n_frames: int = 49,
               interval_min: float = 30.0, shape=(400, 560), seed: int = 7, write_settings: bool = True,
               progress=None, compression: str | None = None, autofluor: float = 1.0,
-              colourless: dict | None = None, speed_um_h: dict | None = None) -> Path:
+              colourless: dict | None = None, speed_um_h: dict | None = None, debris: int = 0,
+              blur: list | None = None) -> Path:
+    """debris: bright specks per field that are not cells (stuck in place, bright in both channels,
+    from a random time to the end), for testing what learns from hand removals; blur: (well, field,
+    frame) images made out of focus, for testing the blur check. Both are listed in _ground_truth."""
     import tifffile
 
     out = Path(out_dir)
@@ -220,14 +242,25 @@ def make_demo(out_dir: str | Path, wells: dict | None = None, fields: int = 1, n
     if wells is None:
         wells = {"B2": "slow", "B3": "slow", "B4": "slow", "C2": "fast", "C3": "fast", "C4": "fast"}
     rng = np.random.default_rng(seed)
-    gt_rows = []
+    gt_rows, debris_rows = [], []
+    blur_set = {(str(w), int(f), int(fr)) for w, f, fr in (blur or [])}
     ih = interval_min / 60.0
     jobs = [(w, f) for w in wells for f in range(1, fields + 1)]
     for k, (well, fld) in enumerate(jobs):
         frames = simulate_movie(rng, conds[wells[well]], n_frames, ih, shape, nucleus_px)
         gbg = autofluorescence_field(shape, rng, autofluor) if autofluor else None
+        specks = [(rng.uniform(15, shape[1] - 15), rng.uniform(15, shape[0] - 15), int(rng.integers(0, max(1, n_frames // 2))),
+                   rng.uniform(1.6, 2.6)) for _ in range(debris)]
+        for dx, dy, d0, amp in specks:
+            debris_rows.append((well, fld, round(dx, 2), round(dy, 2), d0))
         for fi, snap in enumerate(frames):
             red, green, phase = render(snap, shape, nucleus_px, rng, fi, gbg, autofluor)
+            if specks:
+                red, green, phase = _add_specks(red, green, phase, specks, fi, nucleus_px)
+            if (well, fld, fi) in blur_set:
+                from scipy.ndimage import gaussian_filter
+
+                red, green, phase = (gaussian_filter(a.astype(np.float32), 3.0).astype(np.uint16) for a in (red, green, phase))
             mins = int(round(fi * interval_min))
             stamp = f"{mins // 1440:02d}d{(mins % 1440) // 60:02d}h{mins % 60:02d}m"
             name = f"Demo_{well}_{fld}_{stamp}.tif"
@@ -240,6 +273,14 @@ def make_demo(out_dir: str | Path, wells: dict | None = None, fields: int = 1, n
             progress((k + 1) / len(jobs))
     gt_dir = out / "_ground_truth"
     gt_dir.mkdir(exist_ok=True)
+    with open(gt_dir / "debris.csv", "w") as fh:
+        fh.write("well,field,x,y,from_frame\n")
+        for row in debris_rows:
+            fh.write(",".join(str(v) for v in row) + "\n")
+    with open(gt_dir / "blur.csv", "w") as fh:
+        fh.write("well,field,frame\n")
+        for row in sorted(blur_set):
+            fh.write(",".join(str(v) for v in row) + "\n")
     with open(gt_dir / "cells.csv", "w") as fh:
         fh.write("well,field,frame,cell,parent,x,y,phase,silent,colourless\n")
         for row in gt_rows:

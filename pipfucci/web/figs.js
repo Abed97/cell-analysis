@@ -680,13 +680,25 @@ async function loadStats(ctx) {
   ctx.stDur = a; ctx.stCol = b; ctx.stArr = c;
 }
 
+// The data of the figures, kept while the results and settings are the same (data_ver), so going
+// back to Figures draws at once. The statistics come after the figures (ctx.statsReady).
+function dataVer() { return (S.st.experiment && S.st.experiment.data_ver) || ''; }
+
 async function figData(force = false) {
-  if (S.fig.ctx && !force) return S.fig.ctx;
+  if (S.fig.ctx && !force && S.fig.ver === dataVer()) return S.fig.ctx;
   const ev = S.fig.every ? `?every=${S.fig.every}` : '';
-  const [d, pop, dist] = await Promise.all([api('figures'), api('population'), api('colony_dist' + ev)]);
-  S.fig.ctx = { d, pop, dist };
-  await loadStats(S.fig.ctx);
-  return S.fig.ctx;
+  const ver = dataVer();
+  const [d, pop, dist, km] = await Promise.all([api('figures'), api('population'), api('colony_dist' + ev), api('km').catch(() => null)]);
+  const ctx = { d, pop, dist, km, statsPending: true };
+  ctx.statsReady = loadStats(ctx).finally(() => { ctx.statsPending = false; });
+  S.fig.ctx = ctx; S.fig.ver = ver;
+  return ctx;
+}
+
+async function figDataWithStats(force = false) {
+  const ctx = await figData(force);
+  await ctx.statsReady;
+  return ctx;
 }
 
 function inFig(id, fn) {
@@ -728,6 +740,9 @@ function figDefsRaw(ctx) {
     { id: 'fig-b', title: 'Time spent in each phase', ok: shown.length, clickable: true,
       sub: 'Hours in each phase, for phases seen from start to end inside the movie. One dot per cell per phase; boxes show the median and quartiles, whiskers 1.5 × IQR. Every value is ± one frame interval.',
       axes: [{ k: 'y', label: 'Hours per observed stage' }], build: () => figDurations(d, shown, stDur), stats: 'durations', st: stDur },
+    { id: 'fig-km', title: 'Time in each phase, counting cells cut off by the movie (Kaplan–Meier)', time: true, ok: shown.length && ctx.km, km: true,
+      sub: 'The box plots above use only phases seen from start to end. Long phases are cut off by the end of the movie more often, so they are under-counted and medians lean short. Here every phase whose start was seen counts: a phase still going at the end tells us it lasted at least that long (tick marks). Curves: the share of cells still in the phase after a given time, with 95% bands; the median is where a curve crosses 50%.',
+      axes: [{ k: 'x', label: 'Hours since the phase began' }], build: (z) => figKM(ctx.km, shown, z) },
     { id: 'fig-h', title: 'Cells in G1 arrest', ok: shown.length && stArr, arrest: true,
       sub: `A cell counts as G1-arrested when it stays in G1 for at least the time set here, including cells still in G1 when the movie ends. It counts as not arrested when its whole G1 is seen and is shorter. Cells whose G1 is cut off by the movie (or that are lost) before that time cannot be judged and are left out. Bars: percent of all judged cells, with its 95% CI; with wells or experiments as the unit, the mean of their percentages ± SEM, each one a diamond.`,
       axes: [{ k: 'y', label: '% of cells in G1 arrest' }], build: () => figArrest(stArr, shown), stats: 'arrest', st: stArr },
@@ -782,14 +797,17 @@ function colonyControls() {
 function figSection(def) {
   const empty = def.colonies ? '<p style="color:#444;padding:20px">No colony measurements yet: open the experiment again or re-run the analysis.</p>'
     : '<p style="color:#444;padding:20px">No conditions to show. Assign wells on the plate map (step 1) or tick “Show” above.</p>';
-  const body = def.scatter ? '<p style="color:#444;padding:20px">Loading…</p>' : def.ok ? ixChart(def.build, { group: def.id }) : empty;
+  const waiting = S.fig.ctx && S.fig.ctx.statsPending && (def.arrest || def.stats);
+  const body = def.scatter ? '<p style="color:#444;padding:20px">Loading…</p>'
+    : waiting && def.arrest ? '<p style="color:#444;padding:20px">Calculating…</p>' : def.ok ? ixChart(def.build, { group: def.id }) : empty;
   return `<section class="card" aria-labelledby="${def.id}-h"><div class="card-head"><div><h2 id="${def.id}-h">${def.title}</h2><p>${def.sub}</p></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end">${def.arrest ? arrestControls() : ''}${def.reporter ? reporterControls() : ''}${def.colonies ? colonyControls() : ''}${def.scatter ? scatterControls() : ''}${def.axes && def.axes.length ? `<button type="button" class="btn sm" data-axes="${def.id}" aria-expanded="${!!S.fig.axOpen[def.id]}">Axes${axSet(def.id) ? ' ·  set' : ''}</button>` : ''}${magControls(def.id)}<button class="btn" data-save="${def.id}" data-name="${esc(def.title)}">${ICON.down} Save PNG + SVG</button></div></div>
     ${def.axes && S.fig.axOpen[def.id] ? axesEditor(def) : ''}
     ${def.stats && def.ok ? statsControls(def) : ''}
     <div class="fig-card" id="${def.id}" data-mag="${S.fig.mag[def.id] || 0}">${body}</div>
     <p class="small muted">${def.hint || (def.time ? FIG_HINT_TIME : def.clickable ? FIG_HINT_BOX + ' Click a dot to open that cell.' : FIG_HINT_BOX)}</p>
-    ${def.stats && def.ok && statsOpts().on ? statsTable(def.st, def.stats) : ''}</section>`;
+    ${def.stats && def.ok && statsOpts().on ? (waiting ? '<p class="small muted">Calculating the statistics…</p>' : statsTable(def.st, def.stats)) : ''}
+    ${def.km && def.ok ? kmTable(S.fig.ctx.km, def) : ''}</section>`;
 }
 
 const UNIT_NAME = { durations: 'Each cell', colonies: 'Each image / colony', arrest: 'Each cell' };
@@ -902,10 +920,12 @@ function excludedNote() {
 
 async function renderFigures(force = false) {
   if (!hasResults()) return needResults();
-  if (!S.fig.ctx || force) main.innerHTML = header(5, 'Figures') + '<p class="muted">Loading…</p>';
+  const fresh = force || !S.fig.ctx || S.fig.ver !== dataVer();
+  if (fresh) main.innerHTML = header(5, 'Figures') + '<p class="muted">Loading…</p>';
   let ctx;
-  try { ctx = await figData(true); } catch (e) { return fail(e); }
+  try { ctx = await figData(fresh); } catch (e) { return fail(e); }
   if (S.view !== 'figures') return;
+  const scatterP = defsHaveScatter(ctx) ? buildScatterFigure(ctx.d) : null;  // in parallel with the statistics
   const { d } = ctx;
   S.fig.data = d;
   const e = S.st.experiment;
@@ -915,13 +935,20 @@ async function renderFigures(force = false) {
     + defs.map(figSection).join('')
     + `<p class="small muted">Saved figures go to the “figures” folder inside “PIP-FUCCI results”: SVG for Illustrator or Inkscape, PNG at 3× for slides. The numbers behind them are in every table export (“Figure data”).</p>`;
   bindFigures(d);
-  const g = defs.find((x) => x.scatter);
-  if (g) {
-    const build = await buildScatterFigure(d);
+  if (ctx.statsPending) {  // the figures are up; their statistics follow
+    ctx.statsReady.then(() => {
+      if (S.view !== 'figures' || S.fig.ctx !== ctx) return;
+      figDefs(ctx).filter((x) => x.stats || x.arrest).forEach((x) => rerenderFig(x.id));
+    });
+  }
+  if (scatterP) {
+    const build = await scatterP;
     const el = $('#fig-g');
     if (el && S.view === 'figures') { el.innerHTML = scatterConds(d).length ? ixChart(build, { group: 'fig-g' }) : '<p style="color:#444;padding:20px">No conditions of this experiment to show.</p>'; applyMag('fig-g'); }
   }
 }
+
+function defsHaveScatter(ctx) { return figDefs(ctx).some((x) => x.scatter); }
 
 function rerenderFig(id) {
   const def = figDefs(S.fig.ctx).find((x) => x.id === id);
@@ -1025,8 +1052,11 @@ function bindFigures(d) {
   if (np_) np_.onchange = () => nrSave('no_reporter_pct', parseFloat(np_.value), 50, 100, 'Enter a percent between 50 and 100.');
   if (nm) nm.onchange = () => nrSave('no_reporter_min_h', parseFloat(nm.value), 0, 1000, 'Enter a time between 0 and 1000 h.');
   $$('[data-stbox]').forEach((det) => det.ontoggle = () => { S.fig.stOpen = { ...(S.fig.stOpen || {}), [det.dataset.stbox]: det.open }; });
+  $$('[data-kmsave]').forEach((b) => b.onclick = async () => {
+    try { const r = await api('km?save=1'); toast('Saved the Kaplan–Meier table.', { action: { label: 'Show in Finder', fn: () => api('reveal', { path: r.saved }).catch(fail) }, ms: 12000 }); } catch (err) { fail(err); }
+  });
   $$('[data-stcopy]').forEach((b) => b.onclick = async () => {
-    const st = { colonies: S.fig.ctx.stCol, arrest: S.fig.ctx.stArr }[b.dataset.stcopy] || S.fig.ctx.stDur;
+    const st = { colonies: S.fig.ctx.stCol, arrest: S.fig.ctx.stArr, km: S.fig.ctx.km }[b.dataset.stcopy] || S.fig.ctx.stDur;
     try { await navigator.clipboard.writeText(st.methods); toast('Methods text copied.'); } catch (err) { toast('Select the text and copy it with ⌘C.'); }
   });
   $$('[data-stsave]').forEach((b) => b.onclick = async () => {
@@ -1097,7 +1127,7 @@ async function exportAll(btn) {
   if (btn) btn.disabled = true;
   try {
     setLabel('Preparing…');
-    const ctx = await figData(S.view !== 'figures');
+    const ctx = await figDataWithStats(S.view !== 'figures');
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     const folder = `All graphs ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
@@ -1120,6 +1150,7 @@ async function exportAll(btn) {
       await api(statsQuery('durations') + `&save=1&folder=${encodeURIComponent(folder)}`).catch(() => null);
       await api(statsQuery('colonies') + `&save=1&folder=${encodeURIComponent(folder)}`).catch(() => null);
       await api(statsQuery('arrest') + `&save=1&folder=${encodeURIComponent(folder)}`).catch(() => null);
+      await api(`km?save=1&folder=${encodeURIComponent(folder)}`).catch(() => null);
     }
     if (last) toast(`Exported ${n} graphs and figures (PNG + SVG)${statsOpts().on ? ' and the statistics tables' : ''}.`, { action: { label: 'Show in Finder', fn: () => api('reveal', { path: last.folder }).catch(fail) }, ms: 15000 });
   } catch (e) { fail(e); }
@@ -1293,4 +1324,82 @@ function traceFigure(d, zoom = null) {
     y += 17;
   });
   return s + '</svg>';
+}
+
+
+// ---------------------------------------------------------------- time in each phase, Kaplan–Meier
+// One panel per phase: the share of cells still in the phase against hours since it began, a step
+// per condition with its 95% band, and a tick where a phase was cut off by the movie (censored).
+function kmAt(c, h) {  // S(h) of a step curve
+  let v = 1;
+  for (let i = 0; i < c.t.length && c.t[i] <= h + 1e-9; i++) v = c.s[i];
+  return v;
+}
+
+function figKM(km, conds, zoom = null) {
+  const pw = 250, ph = 190, gap = 46, l = 62, b = 48;
+  const ids = new Set(conds.map((c) => c.id));
+  const style = Object.fromEntries(conds.map((c) => [c.id, c]));
+  const t = 40 + conds.length * 16;
+  const W = l + km.phases.length * pw + (km.phases.length - 1) * gap + 16, H = t + ph + b;
+  const tmax = Math.max(km.interval_h, ...km.phases.flatMap((p) => p.conditions.filter((c) => ids.has(c.id)).map((c) => c.t[c.t.length - 1] || 0)));
+  const step = km.interval_h || 0.5;
+  const grid = []; for (let h = 0; h <= tmax + 1e-9; h += step) grid.push(Math.round(h * 1000) / 1000);
+  const yr = yRange({ ymax: 100, ticks: [0, 25, 50, 75, 100] });
+  let s = svgOpen(W, H, 'Time in each phase (Kaplan–Meier)');
+  const panels = [];
+  km.phases.forEach((p, pi) => {
+    const x0 = l + pi * (pw + gap);
+    const f = pubTime(x0, t, pw, ph, tmax, zoom, yr.ticks, yr.ymax, (v) => v, yr.ymin);
+    s += f.s;
+    s += `<text x="${x0 + pw / 2}" y="18" font-size="13" font-weight="700" text-anchor="middle" fill="#000">${p.label}</text>`;
+    s += `<text x="${x0 + pw / 2}" y="${H - 10}" font-size="12" text-anchor="middle" fill="#000">Hours since the phase began</text>`;
+    s += `<path d="M${x0} ${r1(f.sy(50))}H${x0 + pw}" stroke="#bbb" stroke-dasharray="3 3"/>`;
+    s += `<g clip-path="url(#${f.cid})">`;
+    const cs = p.conditions.filter((c) => ids.has(c.id) && c.n);
+    cs.forEach((c) => {
+      const col = esc(style[c.id].color);
+      // the band: the upper bound as a step curve forward, the lower bound back
+      const end = c.t[c.t.length - 1];
+      const stepPts = (vals) => {
+        const pts = [[0, 100]];
+        let prev = 100;
+        c.t.forEach((h, i) => { pts.push([h, prev]); prev = vals[i] * 100; pts.push([h, prev]); });
+        pts.push([end, prev]);
+        return pts;
+      };
+      const band = stepPts(c.hi).concat(stepPts(c.lo).reverse());
+      s += `<path d="M${band.map(([h, v]) => `${r1(f.sx(h))} ${r1(f.sy(v))}`).join('L')}Z" fill="${col}" fill-opacity="0.12" stroke="none"/>`;
+      let line = `M${r1(f.sx(0))} ${r1(f.sy(100))}`;
+      c.t.forEach((h, i) => { line += `H${r1(f.sx(h))}V${r1(f.sy(c.s[i] * 100))}`; });
+      s += `<path d="${line}H${r1(f.sx(end))}" fill="none" stroke="${col}" stroke-width="2"${style[c.id].dashed ? ' stroke-dasharray="6 4"' : ''}/>`;
+      c.t.forEach((h, i) => { if (c.c[i]) { const y = f.sy(c.s[i] * 100); s += `<path d="M${r1(f.sx(h))} ${r1(y - 4)}V${r1(y + 4)}" stroke="${col}" stroke-width="1.2"/>`; } });
+    });
+    s += '</g>';
+    if (pi === 0) s += pubLegend(x0 + 8, 36, cs.map((c) => style[c.id]), (c) => {
+      const k = cs.find((x) => x.id === c.id);
+      return `${shortName(c.name)} (n=${k.n}, ${k.censored} cut off)`;
+    });
+    panels.push({ type: 'time', x0, x1: x0 + pw, y0: t, y1: t + ph, h0: f.h0, h1: f.h1, hFull: [0, tmax], sy: f.sy, title: p.label, fmt: pct, ring: '#111', cross: '#666',
+      series: cs.map((c) => ({ name: c.name, color: style[c.id].color, dashed: style[c.id].dashed, hours: grid, values: grid.map((h) => (h <= c.t[c.t.length - 1] + 1e-9 ? kmAt(c, h) * 100 : null)), sem: null })) });
+  });
+  s += `<text x="16" y="${t + ph / 2}" font-size="12" text-anchor="middle" fill="#000" transform="rotate(-90 16 ${t + ph / 2})">% of cells still in the phase</text>`;
+  return { svg: s + '</svg>', panels };
+}
+
+function kmTable(km, def) {
+  if (!km) return '';
+  const ids = new Set((S.fig.ctx.d.conditions || []).filter((c) => !c.hidden).map((c) => c.id));
+  const h = (v) => (v == null ? 'not reached' : `${ixNum(v, 1)} h`);
+  const ph = km.phases.map((p) => {
+    const cs = p.conditions.filter((c) => ids.has(c.id) && c.n);
+    const rows = cs.map((c) => `<tr><td>${esc(c.name)}</td><td class="mono">${c.n}</td><td class="mono">${c.censored}</td><td class="mono">${h(c.median)}</td><td class="mono">${c.median == null ? '' : `${h(c.median_lo)} – ${h(c.median_hi)}`}</td></tr>`).join('');
+    const tt = p.test ? `<p class="small">Log-rank χ²(${p.test.df}) = ${ixNum(p.test.chi2, 2)}, ${pText(p.test.p)}${(p.test.pairs || []).length > 1 ? `; ${esc(p.test.post)}: ${p.test.pairs.map((x) => `${esc(shortName(x.a_name, 18))} vs ${esc(shortName(x.b_name, 18))} ${pText(x.p)}`).join(' · ')}` : ''}</p>` : '<p class="small muted">Needs at least two conditions with 5 or more phases.</p>';
+    return `<div class="st-fam"><strong>${p.label}</strong><table class="st-table"><thead><tr><th>Condition</th><th>Phases (start seen)</th><th>Cut off</th><th>Median</th><th>95% CI</th></tr></thead><tbody>${rows}</tbody></table>${tt}</div>`;
+  }).join('');
+  return `<details class="stats-box" open><summary><strong>Medians and tests</strong></summary>
+    <div class="info">${ICON.info}<span>Each cell is counted as independent here; cells from one well are not, so these tests describe the cells you followed. Compare with the box plots' replicate-level statistics.</span></div>
+    ${ph}
+    <div class="st-methods"><span class="small muted">For the methods section</span><p>${esc(km.methods)}</p></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm" data-stcopy="km">Copy methods text</button><button type="button" class="btn sm" data-kmsave="1">${ICON.down} Save table (CSV)</button></div></details>`;
 }

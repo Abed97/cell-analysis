@@ -400,30 +400,70 @@ def track_detail(exp: Experiment, key: str) -> dict:
     }
 
 
+def segment_table(exp: Experiment) -> pd.DataFrame:
+    """Every phase segment of every track in the results, in one vectorised pass (cached until the
+    results change): track, well, phase (0 G1, 1 S, 2 G2/M), first and last frame, hours, its place
+    in the track (i of n), and whether its start and its end were seen (start_obs, end_obs)."""
+    from .cache import exp_version
+
+    key = exp_version(exp)
+    if getattr(exp, "_seg_key", None) == key:
+        return exp._seg_val
+    c = _active(exp)[["track", "frame", "phase"]].sort_values(["track", "frame"], kind="stable")
+    t = exp.tracks
+    if not len(c):
+        out = pd.DataFrame(columns=["track", "well", "phase", "a", "b", "hours", "i", "n", "start_obs", "end_obs"])
+    else:
+        tr = c["track"].values
+        ph = c["phase"].values.astype(np.int8)
+        fr = c["frame"].values.astype(np.int64)
+        first = np.ones(len(c), bool)
+        first[1:] = (tr[1:] != tr[:-1]) | (ph[1:] != ph[:-1])
+        starts = np.flatnonzero(first)
+        ends = np.r_[starts[1:] - 1, len(c) - 1]
+        seg_tr = tr[starts]
+        new_track = np.ones(len(starts), bool)
+        new_track[1:] = seg_tr[1:] != seg_tr[:-1]
+        tstart = np.flatnonzero(new_track)
+        grp = np.cumsum(new_track) - 1
+        i = np.arange(len(starts)) - tstart[grp]
+        n = np.diff(np.r_[tstart, len(starts)])[grp]
+        sk = t["start_known"].reindex(seg_tr).fillna(False).values.astype(bool)
+        ek = t["end_known"].reindex(seg_tr).fillna(False).values.astype(bool)
+        a, b = fr[starts], fr[ends]
+        out = pd.DataFrame({"track": seg_tr, "well": t["well"].reindex(seg_tr).values, "phase": ph[starts],
+                            "a": a, "b": b, "hours": np.round((b - a + 1) * exp.settings.interval_h, 3),
+                            "i": i, "n": n, "start_obs": (i > 0) | sk, "end_obs": (i < n - 1) | ek})
+    exp._seg_key, exp._seg_val = key, out
+    return out
+
+
+def _segments_in(exp: Experiment, wells: list[str]) -> pd.DataFrame:
+    sg = segment_table(exp)
+    ex = exp.excluded_tracks()
+    m = sg["well"].isin(wells)
+    if ex:
+        m &= ~sg["track"].isin(ex)
+    return sg[m]
+
+
 def durations_for(exp: Experiment, wells: list[str]) -> dict:
     """Fully observed phase durations (h) and full cycles for the tracks in these wells."""
     t = exp.tracks
     ex = exp.excluded_tracks()
-    c = _active(exp)
     ih = exp.settings.interval_h
     sel = t[t["well"].isin(wells) & ~t.index.isin(ex)]
-    sub = c[c["track"].isin(sel.index)].sort_values(["track", "frame"])
-    vals = {p: [] for p in PH}
-    keys = {p: [] for p in PH}  # which cell each value comes from
-    censored = {p: 0 for p in PH}
-    cycles = []
-    for key, g in sub.groupby("track", sort=False):
-        r = sel.loc[key]
-        segs = _segments(g["phase"].values, g["frame"].values)
-        for i, (p, a, b) in enumerate(segs):
-            ok = (i > 0 or r["start_known"]) and (i < len(segs) - 1 or r["end_known"])
-            if ok:
-                vals[PH[p]].append(round((b - a + 1) * ih, 3))
-                keys[PH[p]].append(key)
-            else:
-                censored[PH[p]] += 1
-        if r["start_known"] and r["end_known"]:
-            cycles.append(round((int(r["end"]) - int(r["start"]) + 1) * ih, 3))
+    sg = _segments_in(exp, wells)
+    ok = sg["start_obs"].values & sg["end_obs"].values
+    vals, keys, censored = {}, {}, {}
+    for k, p in enumerate(PH):
+        m = sg["phase"].values == k
+        vals[p] = sg["hours"].values[m & ok].tolist()
+        keys[p] = sg["track"].values[m & ok].tolist()
+        censored[p] = int((m & ~ok).sum())
+    whole = sel[sel["start_known"].astype(bool) & sel["end_known"].astype(bool)]
+    whole = whole[whole.index.isin(set(sg["track"]))]  # tracks with cells left in the results
+    cycles = np.round((whole["end"].values.astype(int) - whole["start"].values.astype(int) + 1) * ih, 3).tolist()
     return {"values": vals, "keys": keys, "cycle": cycles, "censored": censored, "n_tracks": int(len(sel)),
             "precision_h": ih}
 
@@ -433,28 +473,13 @@ def g1_arrest_for(exp: Experiment, wells: list[str], cutoff_h: float) -> dict:
     arrested = seen in G1 for >= cutoff (even if G1 started before the movie or was still going
     at its end); not arrested = G1 seen from start to end and shorter; the rest (G1 cut off by
     the movie, or the cell lost, before the cutoff) cannot be judged and is left out."""
-    t = exp.tracks
-    ex = exp.excluded_tracks()
-    c = _active(exp)
-    ih = exp.settings.interval_h
-    sel = t[t["well"].isin(wells) & ~t.index.isin(ex)]
-    sub = c[c["track"].isin(sel.index)].sort_values(["track", "frame"])
-    arrested, short, unknown = [], [], []
-    for key, g in sub.groupby("track", sort=False):
-        r = sel.loc[key]
-        segs = _segments(g["phase"].values, g["frame"].values)
-        for i, (p, a, b) in enumerate(segs):
-            if p != 0:
-                continue
-            hours = (b - a + 1) * ih
-            whole = (i > 0 or r["start_known"]) and (i < len(segs) - 1 or r["end_known"])
-            if hours >= cutoff_h - 1e-9:
-                arrested.append(key)
-            elif whole:
-                short.append(key)
-            else:
-                unknown.append(key)
-    return {"arrested": arrested, "not": short, "unknown": unknown}
+    sg = _segments_in(exp, wells)
+    g1 = sg[sg["phase"].values == 0]
+    long_ = g1["hours"].values >= cutoff_h - 1e-9
+    whole = g1["start_obs"].values & g1["end_obs"].values
+    keys = g1["track"].values
+    return {"arrested": keys[long_].tolist(), "not": keys[~long_ & whole].tolist(),
+            "unknown": keys[~long_ & ~whole].tolist()}
 
 
 def durations_by_condition(exp: Experiment) -> dict:
@@ -476,13 +501,20 @@ def frame_cells(exp: Experiment, well: str, field: int, frame: int) -> dict:
     ex = exp.excluded_tracks()
     rows, tracks, which = exp.removal_hits()
     col = _call_col(sub)
+    try:
+        from .learn import track_score_map
+
+        debris = track_score_map(exp)  # suggested as debris by what was learned from her removals
+    except Exception:  # noqa: BLE001 - suggestions never stop the viewer
+        debris = {}
     cells = []
     for lbl, k, t, x, y, p, i in zip(sub.index, sub["track"], sub["tid"], sub["x"], sub["y"], sub[col],
                                      sub["interp"] if "interp" in sub else [False] * len(sub)):
         rm = "object" if lbl in rows else "track" if k in tracks else None
         cells.append({"key": k, "id": int(t), "x": round(float(x), 1), "y": round(float(y), 1), "call": int(p),
                       "interp": bool(i), "excluded": k in ex, "removed": rm,
-                      "rid": which.get(lbl if rm == "object" else k, -1) if rm else -1})
+                      "rid": which.get(lbl if rm == "object" else k, -1) if rm else -1,
+                      "debris": debris.get(k) if not rm and not i else None})
     mv = f"{well}_{int(field)}"
     patches = [{"x": r["x"], "y": r["y"], "every": r["frame"] < 0, "rid": i}
                for i, r in enumerate(exp.settings.removed)

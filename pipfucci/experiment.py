@@ -260,10 +260,19 @@ class Experiment:
         self.results_dir.mkdir(parents=True, exist_ok=True)
         self.cells.to_pickle(self.results_dir / "cells.pkl")
         self.tracks.to_pickle(self.results_dir / "tracks.pkl")
+        self._save_meta()
+
+    def _save_meta(self) -> None:
         save_json(self.results_dir / "meta.json", self.meta)
+        self.bump()
+
+    def bump(self) -> None:
+        """The results changed: what was computed from them (cached graphs, statistics) is stale."""
+        self.data_ver = getattr(self, "data_ver", 0) + 1
 
     def save_flags(self) -> None:
         save_json(self.results_dir / "track_flags.json", self.flags)
+        self.bump()
 
     @property
     def has_results(self) -> bool:
@@ -442,13 +451,14 @@ class Experiment:
                 for mv, parts in by_movie.items():
                     parts.sort(key=lambda r: r["frames"][0])
                     det = {k: np.concatenate([p["det"][k] for p in parts]) for k in parts[0]["det"]}
-                    steps, conf = {}, {}
+                    steps, conf, sharp = {}, {}, {}
                     for p in parts:
                         steps.update(p["steps"])
                         conf.update(p["conf"])
+                        sharp.update(p.get("focus") or {})
                     info = movie_info[mv]
                     track_jobs.append({"movie": mv, "frames": info["frames"], "det": det, "steps": steps,
-                                       "conf": conf, "shape": parts[0]["shape"], "settings": sd,
+                                       "conf": conf, "focus": sharp, "shape": parts[0]["shape"], "settings": sd,
                                        "mask_dir": info["mask_dir"], "paths": info["paths"],
                                        "ranges": parts[0]["ranges"], "removed": self.patch_removals(movie_key(*mv))})
                 state["movies"] = 0
@@ -568,7 +578,7 @@ class Experiment:
             self.meta["colony_sizes"] = 1
             if remasked:
                 self.meta["mask_params"] = self.settings.mask_params()
-            save_json(self.results_dir / "meta.json", self.meta)
+            self._save_meta()
         progress(stage="Done", done=total, total=total, fraction=1.0, eta_s=0)
 
     def _assemble(self, results: list[dict]) -> None:
@@ -603,6 +613,7 @@ class Experiment:
                 "colony_area": [None if (c is None or not np.isfinite(c)) else round(float(c), 1)
                                 for c in r.get("colony_area") or [None] * len(r["frames"])],
                 "shifts": r["shifts"], "ranges": r["ranges"], "shape": r["shape"], "seconds": r["seconds"],
+                "focus": [None if v is None else round(float(v), 4) for v in (r.get("focus") or [])],
             }
         cells = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
         cells = cells.sort_values(["well", "field", "tid", "frame"], kind="stable").reset_index(drop=True)
@@ -639,6 +650,7 @@ class Experiment:
                 mv = (well, int(fld))
                 jobs.append({"movie": (well, int(fld)), "frames": frames, "det": det, "steps": steps,
                              "conf": dict(zip(frames, m["confluence"])), "shape": m["shape"], "settings": sd,
+                             "focus": dict(zip(frames, m.get("focus") or [None] * len(frames))),
                              "mask_dir": str(self.results_dir / "masks" / movie_key(*mv)),
                              "paths": {f: dict(mf.files[mv][f]) for f in mf.frames(mv)}, "ranges": m["ranges"],
                              "removed": self.patch_removals(movie_key(*mv))})
@@ -710,6 +722,7 @@ class Experiment:
             self.meta["scales"] = scales
             self.meta["floor"] = floor
             self.class_ver = getattr(self, "class_ver", 0) + 1
+            self.bump()
             self._build_tracks()
             self.save()
 
@@ -925,7 +938,7 @@ class Experiment:
                     if v is not None or k != "confluence":
                         arr[mframes.index(f)] = v
                 m[k] = arr
-            save_json(self.results_dir / "meta.json", self.meta)
+            self._save_meta()
 
 
 def run_info(exp: Experiment) -> dict:

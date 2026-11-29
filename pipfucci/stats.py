@@ -27,6 +27,8 @@ import io
 import math
 from itertools import combinations
 
+from functools import lru_cache
+
 import numpy as np
 from scipy import stats as ss
 
@@ -158,6 +160,33 @@ def proportion_tests(counts: list[tuple[int, int]], control: int | None) -> dict
             "post": "Fisher's exact tests, Holm-adjusted", "pairs": out_pairs, "center": "percent"}
 
 
+@lru_cache(maxsize=256)
+def _q_crit(k: int, df: float, level: float = 0.95) -> float:
+    """The studentized range quantile for Tukey's intervals (slow to compute, the same for every family
+    with as many conditions and degrees of freedom, so worked out once)."""
+    return float(ss.studentized_range.ppf(level, k, df))
+
+
+def tukey(samples: list[np.ndarray]):
+    """Tukey-Kramer, as scipy.stats.tukey_hsd (statistic[i, j] = mean_i - mean_j, p values and 95% CIs),
+    with the critical value cached: several times faster when there are many families."""
+    k = len(samples)
+    means = np.array([np.mean(x) for x in samples])
+    ns = np.array([len(x) for x in samples], float)
+    df = float(ns.sum() - k)
+    mse = sum(((x - x.mean()) ** 2).sum() for x in samples) / df
+    stat = means[:, None] - means[None, :]
+    se = np.sqrt(mse / 2 * (1 / ns[:, None] + 1 / ns[None, :]))
+    p = np.ones((k, k))
+    iu = np.triu_indices(k, 1)
+    q = np.abs(stat[iu]) / se[iu]
+    pv = np.array([float(ss.studentized_range.sf(v, k, df)) if np.isfinite(v) else 1.0 for v in q])
+    p[iu] = pv
+    p[(iu[1], iu[0])] = pv
+    crit = _q_crit(k, df) * se
+    return stat, p, stat - crit, stat + crit
+
+
 def mean_tests(samples: list[np.ndarray], control: int | None) -> dict:
     """One-way ANOVA + Tukey / Dunnett; Welch's t test for two groups. Differences of means + 95% CI."""
     k = len(samples)
@@ -173,11 +202,10 @@ def mean_tests(samples: list[np.ndarray], control: int | None) -> dict:
     n_tot = sum(len(s) for s in samples)
     out_pairs = []
     if control is None:
-        res = ss.tukey_hsd(*samples)
-        ci = res.confidence_interval(0.95)
-        for i, j in _pairs(k, None):  # tukey's statistic[i, j] is mean_i - mean_j
-            out_pairs.append({"i": i, "j": j, "p": float(res.pvalue[i, j]), "diff": float(-res.statistic[i, j]),
-                              "ci": [float(-ci.high[i, j]), float(-ci.low[i, j])]})
+        stat, pv, lo, hi = tukey(samples)
+        for i, j in _pairs(k, None):  # statistic[i, j] is mean_i - mean_j
+            out_pairs.append({"i": i, "j": j, "p": float(pv[i, j]), "diff": float(-stat[i, j]),
+                              "ci": [float(-hi[i, j]), float(-lo[i, j])]})
         post = "Tukey's multiple comparisons"
     else:
         others = [j for j in range(k) if j != control]

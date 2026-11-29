@@ -79,6 +79,8 @@ class AppState:
         self.retired = False
         self.handing_over = False  # "Update now" is starting the newer copy
         self.remote_worker = None
+        self.last_req = 0.0  # when the window last asked for something (the warm-up waits for a pause)
+        self.warmer = None
 
     # ---------------- recent experiments
     def recent(self) -> list:
@@ -154,7 +156,16 @@ def experiment_state(exp) -> dict:
         return None
     ok, msg = exp.channels_ok()
     s = exp.settings
+    data_ver = ""
+    if exp.has_results:
+        from .cache import version
+
+        try:
+            data_ver = version(all_exps(exp))  # pages keep what they loaded while this stays the same
+        except Exception:  # noqa: BLE001
+            data_ver = str(time.time())
     return {
+        "data_ver": data_ver,
         "summary": exp.summary(),
         "remote": _plan_info(exp),
         "settings": s.to_dict(),
@@ -537,6 +548,52 @@ def hand_remove(b: dict) -> dict:
     return {"ok": True, "removed": len(exp.settings.removed)}
 
 
+def debris_remove(b: dict) -> dict:
+    """Remove suggested debris: whole tracks, each matched by its first image (as a hand removal)."""
+    exp = need_results()
+    keys = [str(k) for k in (b.get("tracks") or [])][:5000]
+    c = exp.cells
+    real = c[c["track"].isin(keys)]
+    if "interp" in real:
+        real = real[~real["interp"].values.astype(bool)]
+    first = real.sort_values("frame").groupby("track").head(1)
+    new = [{"movie": f"{r.well}_{int(r.field)}", "frame": int(r.frame), "x": float(r.x), "y": float(r.y), "what": "track"}
+           for r in first.itertuples()]
+    if not new:
+        raise ValueError("Nothing to remove.")
+    with exp.lock:
+        exp.settings.update({"removed": exp.settings.removed + new})
+        exp.save()
+    return {"ok": True, "removed": len(new)}
+
+
+def debris_keep(b: dict) -> dict:
+    """"Not debris": the model learns that this track is a cell, and stops suggesting it."""
+    exp = need_results()
+    c = exp.cells
+    real = c[c["track"] == str(b["key"])]
+    if "interp" in real:
+        real = real[~real["interp"].values.astype(bool)]
+    if not len(real):
+        raise ValueError("No such cell.")
+    r = real.sort_values("frame").iloc[0]
+    with exp.lock:
+        exp.settings.update({"kept": exp.settings.kept + [{"movie": f"{r['well']}_{int(r['field'])}", "frame": int(r["frame"]),
+                                                           "x": float(r["x"]), "y": float(r["y"]), "what": "object"}]})
+        exp.save()
+    return {"ok": True}
+
+
+def run_focus_check() -> dict:
+    """Score every image's sharpness (experiments analysed before the scores were kept)."""
+    from . import focus
+
+    exp = need_results()
+    STATE.start_job("focus", lambda report: focus.measure(exp, progress=report, cancel=STATE.cancel),
+                    label=exp.settings.experiment_name or exp.folder.name)
+    return {"ok": True}
+
+
 def hand_unremove(b: dict) -> dict:
     """Count objects again: one removal (index), or every removal in a field (movie)."""
     exp = need_results()
@@ -701,6 +758,123 @@ def add_login_item() -> dict:
     return {"ok": True, "app": str(app)}
 
 
+# ------------------------------------------------------------ answers kept until the data change
+CACHED = ("population", "colony_dist", "box_stats", "figures", "scatter", "tracks", "durations", "km", "debris",
+          "focus")
+QUIET = {"progress", "state", "update", "remote", "frame"}  # polls and pictures: not "she is waiting"
+
+
+def _compute(ep: str, q: dict):
+    from . import compare
+
+    if ep == "population":
+        return compare.population(all_exps(need_results()))
+    if ep == "colony_dist":
+        return compare.colony_dist(all_exps(need_results()), float(q["every"]) if q.get("every") else None)
+    if ep == "box_stats":
+        return box_stats(q)
+    if ep == "figures":
+        return compare.figures(all_exps(need_results()))
+    if ep == "scatter":
+        exp = need_results()
+        fld = int(q["field"]) if q.get("field") else None
+        return analysis.scatter(exp, int(q["frame"]), q.get("well") or None, fld, q.get("condition") or None,
+                                max_points=int(q.get("max") or 3000))
+    if ep == "tracks":
+        return analysis.tracks_overview(need_results(), q.get("condition") or None, q.get("well") or None,
+                                        q.get("sort") or "division")
+    if ep == "durations":
+        return analysis.durations_by_condition(need_results())
+    if ep == "km":
+        from . import survival
+
+        return survival.km_figure(all_exps(need_results()), q.get("phase") or None)
+    if ep == "debris":
+        from . import learn
+
+        return learn.summary(need_results())
+    if ep == "focus":
+        from . import focus
+
+        return focus.summary(need_results())
+    raise ValueError(ep)
+
+
+def cached(ep: str, q: dict):
+    """The answer for this request, computed once per version of the data (see cache.py)."""
+    from .cache import MEMO, version
+
+    exp = need_results()
+    exps = all_exps(exp) if ep not in ("scatter", "tracks", "durations", "debris", "focus") else [exp]
+    key = (ep, tuple(sorted((k, v) for k, v in q.items() if k not in ("v", "_", "save", "folder"))), version(exps))
+    return MEMO.get(key, lambda: _compute(ep, q))
+
+
+def _warm_list(exp) -> list:
+    """What the Figures page (and Single cells) will ask for first, with the same parameters."""
+    o = {"on": True, "unit": "auto", "control": None, **(exp.settings.stats_opts or {})}
+    base = {"unit": str(o.get("unit") or "auto")}
+    if o.get("control"):
+        base["control"] = str(o["control"])
+    out = [("figures", {}), ("population", {}), ("colony_dist", {})]
+    out += [("box_stats", {"what": "arrest", **base})]
+    if o.get("on", True):
+        out += [("box_stats", {"what": w, **base}) for w in ("durations", "colonies")]
+    out += [("km", {}), ("debris", {}), ("focus", {})]
+    conds = [c for c in exp.settings.conditions if any(v == c["id"] for v in exp.settings.wells.values())]
+    if conds:
+        out.append(("tracks", {"condition": conds[0]["id"], "sort": "division"}))
+    return out
+
+
+def _warm_loop() -> None:
+    """In the background: compute what the pages will ask for, whenever the data changed and
+    nothing else is going on, so Figures opens at once."""
+    from .cache import version
+
+    done = None
+    while not STATE.retired:
+        time.sleep(2.0)
+        exp = STATE.exp
+        if exp is None or not exp.has_results or exp.stale or STATE.progress.get("running"):
+            continue
+        if time.time() - STATE.last_req < 1.5:  # she is clicking around: wait for a pause
+            continue
+        try:
+            ver = version(all_exps(exp))
+        except Exception:  # noqa: BLE001
+            continue
+        if ver == done:
+            continue
+        for ep, q in _warm_list(exp):
+            if STATE.exp is not exp or STATE.progress.get("running"):
+                break
+            try:
+                cached(ep, q)
+            except Exception:  # noqa: BLE001 - warming is a favour, never an error
+                pass
+        else:
+            done = ver
+
+
+def save_km(q: dict) -> dict:
+    import re
+
+    from . import survival
+
+    res = cached("km", {k: v for k, v in q.items() if k not in ("save", "folder")})
+    folder = need_results().results_dir / "figures"
+    name = "Statistics - time in each phase (Kaplan-Meier)"
+    if q.get("folder"):
+        folder = folder / (re.sub(r"[^A-Za-z0-9 _().+-]+", "_", str(q["folder"])).strip() or "All graphs")
+    else:
+        name += " " + time.strftime("%Y-%m-%d %H%M%S")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.csv"
+    path.write_text(survival.to_csv(res), encoding="utf-8")
+    return {"saved": str(path)}
+
+
 def box_stats(q: dict) -> dict:
     """Statistics between conditions for the duration and colony box plots (see stats.py)."""
     from . import compare, stats
@@ -849,29 +1023,17 @@ class Handler(BaseHTTPRequestHandler):
                 exp = need_results()
                 arr, _ = render.montage(exp, q["key"])
                 return self._send(200, render.encode(arr, "PNG"), "image/png")
-            if ep == "scatter":
-                exp = need_results()
-                fld = int(q["field"]) if q.get("field") else None
-                return self._json(analysis.scatter(exp, int(q["frame"]), q.get("well") or None, fld, q.get("condition") or None,
-                                                   max_points=int(q.get("max") or 3000)))
+            if ep not in QUIET:
+                STATE.last_req = time.time()
+            if ep in CACHED and not q.get("save"):
+                return self._json(cached(ep, q))
+            if ep == "km":  # with save: the table as CSV next to the figures
+                return self._json(save_km(q))
             if ep == "stats":
                 exp = need_results()
                 return self._json(analysis.detection_stats(exp, q["well"], int(q["field"]), int(q["frame"])))
-            if ep == "population":
-                from . import compare
-
-                return self._json(compare.population(all_exps(need_results())))
-            if ep == "colony_dist":
-                from . import compare
-
-                ev = float(q["every"]) if q.get("every") else None
-                return self._json(compare.colony_dist(all_exps(need_results()), ev))
             if ep == "box_stats":
                 return self._json(box_stats(q))
-            if ep == "figures":
-                from . import compare
-
-                return self._json(compare.figures(all_exps(need_results())))
             if ep == "frame_cells":
                 exp = need_results()
                 return self._json(analysis.frame_cells(exp, q["well"], int(q["field"]), int(q["frame"])))
@@ -881,18 +1043,12 @@ class Handler(BaseHTTPRequestHandler):
                 from .updater import load_prefs
 
                 return self._json({**load_prefs(), **_core_info()})
-            if ep == "tracks":
-                exp = need_results()
-                return self._json(analysis.tracks_overview(exp, q.get("condition") or None, q.get("well") or None,
-                                                           q.get("sort") or "division"))
             if ep == "track":
                 exp = need_results()
                 d = analysis.track_detail(exp, q["key"])
                 _, picks = render.montage_picks(exp, q["key"])
                 d["montage_frames"] = picks
                 return self._json(d)
-            if ep == "durations":
-                return self._json(analysis.durations_by_condition(need_results()))
             if ep == "update":
                 from .updater import UPDATER
 
@@ -909,6 +1065,7 @@ class Handler(BaseHTTPRequestHandler):
         b = self._body()
         try:
             ep = u.path[5:] if u.path.startswith("/api/") else ""
+            STATE.last_req = time.time()
             if ep == "open":
                 return self._json(open_folder(b.get("path", "")))
             if ep == "pick_folder":
@@ -1004,6 +1161,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(state())
             if ep == "remask":
                 return self._json(run_remask())
+            if ep == "debris_remove":
+                return self._json(debris_remove(b))
+            if ep == "debris_keep":
+                return self._json(debris_keep(b))
+            if ep == "focus_check":
+                return self._json(run_focus_check())
             if ep == "export_montage":
                 return self._json(export_montage(b))
             if ep == "save_figure":
@@ -1043,4 +1206,7 @@ def serve(port: int = 0) -> tuple[ThreadingHTTPServer, int]:
     srv.daemon_threads = True
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
+    if STATE.warmer is None:
+        STATE.warmer = threading.Thread(target=_warm_loop, daemon=True, name="warm-up")
+        STATE.warmer.start()
     return srv, srv.server_address[1]

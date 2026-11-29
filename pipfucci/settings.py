@@ -96,6 +96,12 @@ class Settings:
     # time it is followed, and so are its mother and daughters
     no_reporter_pct: float = 90.0
     no_reporter_min_h: float = 12.0  # ... and is followed (with them) for at least this long
+    # blur check: an image under this share of the sharpness of the images around it is suggested
+    focus_threshold: float = 0.6
+    focus_ok: list = field(default_factory=list)  # images marked "not blurry": "B2_1@12"
+    # learning from hand removals: suggest objects scored at least this likely to be debris
+    debris_threshold: float = 0.7
+    kept: list = field(default_factory=list)  # objects marked "not debris" (same form as removed)
     styles: dict = field(default_factory=dict)  # figure style per condition name: color, dashed, order, hidden
 
     # ---------- derived ----------
@@ -309,6 +315,15 @@ class Settings:
             self.no_reporter_min_h = float(min(1000.0, max(0.0, float(self.no_reporter_min_h))))
         except (TypeError, ValueError):
             self.no_reporter_min_h = 12.0
+        for name, default, lo, hi in (("focus_threshold", 0.6, 0.2, 0.95), ("debris_threshold", 0.7, 0.3, 0.99)):
+            try:
+                setattr(self, name, float(min(hi, max(lo, float(getattr(self, name))))))
+            except (TypeError, ValueError):
+                setattr(self, name, default)
+        self.focus_ok = sorted({x for x in (self.focus_ok if isinstance(self.focus_ok, list) else [])
+                                if isinstance(x, str) and "@" in x and x.partition("@")[2].isdigit()})[:50000]
+        self.kept = clean_removed([dict(r, what="object") for r in (self.kept if isinstance(self.kept, list) else [])
+                                   if isinstance(r, dict)])
         if not isinstance(self.styles, dict):
             self.styles = {}
         if not isinstance(self.linked, list):

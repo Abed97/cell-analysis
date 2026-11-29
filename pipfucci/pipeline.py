@@ -18,6 +18,7 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from . import io_incucyte as io
+from .focus import score as focus_score
 from . import segment as seg
 from .track import track_movie
 
@@ -85,7 +86,7 @@ def segment_chunk(job: dict) -> dict:
     nucleus_px = s["nucleus_px"]
     bg_r = s.get("bg_radius_px", nucleus_px)
     det = {k: [] for k in DET_KEYS}
-    steps, conf = {}, {}
+    steps, conf, sharp = {}, {}, {}
     ranges = {}
     shape = None
     mask_path = Path(job["mask_path"])
@@ -128,6 +129,7 @@ def segment_chunk(job: dict) -> dict:
             det[key].append(np.asarray(q[key]))
         c, _, cmask = seg.confluence(phase, nucleus_px, job.get("conf_ref"), nuclei=labels, **conf_kw(s))
         conf[f] = c
+        sharp[f] = focus_score(phase if phase is not None else (red if red is not None else green))  # blur check
         reg = phase if phase is not None else np.nan_to_num(r_bg if g_bg is None else (g_bg if r_bg is None else r_bg + g_bg))
         if prev_reg is not None:
             steps[f] = seg.drift(prev_reg, reg)
@@ -145,7 +147,7 @@ def segment_chunk(job: dict) -> dict:
     tmp.replace(mask_path)
     cat = {k: (np.concatenate(v) if v else np.zeros(0)) for k, v in det.items()}
     return {"movie": job["movie"], "frames": list(job["frames"]), "det": cat, "steps": steps, "conf": conf,
-            "ranges": ranges, "shape": list(shape) if shape else None, "seconds": time.time() - t0}
+            "focus": sharp, "ranges": ranges, "shape": list(shape) if shape else None, "seconds": time.time() - t0}
 
 
 def _local_signal(img: np.ndarray, x: float, y: float, r: float) -> float:
@@ -430,6 +432,7 @@ def track_job(job: dict) -> dict:
         "confluence": conf,
         "colonies": meas["colonies"],
         "colony_area": meas["colony_area"],
+        "focus": [(job.get("focus") or {}).get(f) for f in frames],
         "shifts": [list(sh[f]) for f in frames],
         "ranges": job["ranges"],
         "shape": shape,

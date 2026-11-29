@@ -141,7 +141,8 @@ function startPolling(force = false) {
     if (p.running) { setTimeout(tick, 700); return; }
     S.polling = false;
     try { await refreshState(); } catch (e) { /* next poll catches up */ }
-    const what = p.job === 'retrack' ? 'Re-tracking' : p.job === 'measure' || p.job === 'remask' ? 'Confluence' : 'Analysis';
+    const what = p.job === 'retrack' ? 'Re-tracking' : p.job === 'measure' || p.job === 'remask' ? 'Confluence' : p.job === 'focus' ? 'The blur check' : 'Analysis';
+    if (p.job === 'focus' && p.stage === 'Done') { if (S.view === 'viewer') loadChecks(); toast('Checked every image for blur.'); return; }
     if (p.error) toast(`${what} failed: ` + p.error, { bad: true });
     else if (p.cancelled) toast('Cancelled.');
     else if (p.stage === 'Done' && p.job === 'remote') toast(`Finished for another Mac: ${p.experiment || 'an experiment'}.`);
@@ -581,11 +582,17 @@ function renderViewer() {
           <div class="kv"><span class="muted">Diameter</span><span class="mono">${num(e.derived.nucleus_px)} px (${num(s.nucleus_um)} µm)</span></div>
           <div class="kv"><span class="muted">Registration</span><span>Phase contrast, per field</span></div></div>
         </section>
+        <section class="card tight" aria-labelledby="chk-h">
+          <h2 id="chk-h">Checks</h2>
+          <div id="chk-blur"><p class="small muted">Looking for blurry images…</p></div>
+          <div id="chk-debris" style="border-top:1px solid #23282D;padding-top:12px"></div>
+        </section>
         <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
           <button class="btn primary" id="to-pop">Population results ${ICON.arrow}</button></div>
       </div></div>`;
 
   $$('[data-useres]').forEach((b) => b.onclick = () => setUseRes(b.dataset.useres));
+  loadChecks();
   $('#exp-toggle').onclick = () => { S.v.expOpen = !S.v.expOpen; $('#exp-toggle').setAttribute('aria-expanded', S.v.expOpen ? 'true' : 'false'); renderExportPanel(); };
   renderExportPanel();
   $('#movie').onchange = (ev) => { const [w, f] = ev.target.value.split('|'); S.v.well = w; S.v.field = parseInt(f, 10); S.v.sel = null; S.v.spot = null; stopPlay(); renderViewer(); };
@@ -693,7 +700,10 @@ function updateUseRes() {
   fl.textContent = st === 'well' ? `Well ${S.v.well} is left out of all results` : st === 'field' ? 'This field is left out of all results' : 'This image is left out of all results';
   const e = S.st.experiment, ex = e.settings.excluded || [], mv = `${S.v.well}_${S.v.field}`, nF = e.hours.length;
   const frames = ex.filter((x) => x.startsWith(mv + '@')).map((x) => +x.split('@')[1]).sort((a, b) => a - b);
-  $('#ex-ticks').innerHTML = frames.map((f) => `<span style="left:calc(${nF > 1 ? f / (nF - 1) * 100 : 0}% + ${8 - 16 * (nF > 1 ? f / (nF - 1) : 0)}px)" title="${num(e.hours[f])} h left out"></span>`).join('');
+  const pos = (f) => `left:calc(${nF > 1 ? f / (nF - 1) * 100 : 0}% + ${8 - 16 * (nF > 1 ? f / (nF - 1) : 0)}px)`;
+  const blurHere = ((S.v.blur && S.v.blur.suggestions) || []).filter((b) => b.movie === mv);
+  $('#ex-ticks').innerHTML = frames.map((f) => `<span style="${pos(f)}" title="${num(e.hours[f])} h left out"></span>`).join('')
+    + blurHere.map((b) => `<span style="${pos(b.frame)};background:#F7B955" title="${num(e.hours[b.frame])} h looks blurry (${Math.round(b.sharpness * 100)}% as sharp as the images around it)"></span>`).join('');
   $('#ex-list').innerHTML = frames.length ? `<span class="muted">Left out in this field:</span>${frames.map((f) => `<span class="chip" style="gap:4px"><button type="button" class="link" data-exgo="${f}" title="Go to this image">${num(e.hours[f])} h</button><button type="button" class="x-btn" data-exback="${f}" aria-label="Bring back the image at ${num(e.hours[f])} h">${ICON.x}</button></span>`).join('')}${frames.length > 1 ? '<button type="button" class="btn sm ghost" id="ex-all-back">Bring all back</button>' : ''}` : '';
   $$('[data-exgo]').forEach((b) => b.onclick = () => goFrame(+b.dataset.exgo));
   $$('[data-exback]').forEach((b) => b.onclick = () => saveExcluded(ex.filter((x) => x !== `${mv}@${b.dataset.exback}`)));
@@ -710,7 +720,93 @@ async function saveExcluded(ex, message) {
     if (message) toast(message);
     updateUseRes();
     loadFrame();
+    loadChecks();
   } catch (err) { fail(err); }
+}
+
+// ---------------------------------------------------------------- checks: blurry images, debris
+function debrisShown() { return S.v.showDebris !== false && S.v.debris && S.v.debris.total > 0; }
+
+async function loadChecks() {
+  if (S.view !== 'viewer') return;
+  const [bl, db] = await Promise.all([api('focus').catch(() => null), api('debris').catch(() => null)]);
+  if (S.view !== 'viewer') return;
+  S.v.blur = bl; S.v.debris = db;
+  renderChecks();
+  updateUseRes();
+  if (debrisShown()) loadCells(); else drawIds();
+}
+
+const pctTxt = (v) => (v == null ? '–' : `${Math.round(v * 100)}%`);
+
+function renderChecks() {
+  const bx = $('#chk-blur'), dx = $('#chk-debris');
+  if (!bx || !dx) return;
+  const e = S.st.experiment, bl = S.v.blur, db = S.v.debris;
+  // blurry images
+  if (!bl) bx.innerHTML = '';
+  else {
+    const thrSel = `<select class="input" id="blur-thr" style="height:30px;font-size:12px;padding:0 6px" aria-label="Blurry when less sharp than">${[0.4, 0.5, 0.6, 0.7, 0.8].map((v) => `<option value="${v}" ${Math.abs(bl.threshold - v) < 1e-6 ? 'selected' : ''}>${Math.round(v * 100)}%</option>`).join('')}</select>`;
+    const sg = bl.suggestions || [];
+    const name = (b) => `${b.well} · ${b.field} · ${num(b.hours)} h`;
+    bx.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><strong style="font-size:14px">Blurry images</strong>
+        ${bl.measured ? `<span class="small muted" style="display:flex;gap:6px;align-items:center">under ${thrSel} as sharp as the images around them</span>` : ''}</div>
+      ${!bl.measured ? `<p class="small muted" style="margin:6px 0">Mitosight measures how sharp every image is and points out the ones much less sharp than the images before and after them. This experiment was analysed before that. <button type="button" class="btn sm" id="blur-check">Check the images</button> <span class="small muted">(reads each phase image once)</span></p>`
+        : !sg.length ? `<p class="small muted" style="margin:6px 0">No image is much less sharp than the ones around it.${bl.dismissed ? ` ${bl.dismissed} marked as fine.` : ''}</p>`
+        : `<p class="small" style="margin:6px 0">${sg.length} image${sg.length === 1 ? '' : 's'} look${sg.length === 1 ? 's' : ''} blurry (amber marks on the time bar). Click one to look at it.</p>
+          <div class="ex-list">${sg.slice(0, 40).map((b, i) => `<span class="chip" style="gap:4px"><button type="button" class="link" data-blurgo="${i}" title="Go to this image">${esc(name(b))}</button><span class="small muted">${Math.round(b.sharpness * 100)}%</span><button type="button" class="btn sm ghost" data-blurout="${i}" title="Leave this image out of the results">Leave out</button><button type="button" class="btn sm ghost" data-blurok="${i}" title="It is fine: stop suggesting it">Fine</button></span>`).join('')}${sg.length > 40 ? `<span class="small muted">and ${sg.length - 40} more</span>` : ''}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn sm" id="blur-all-out">Leave all ${sg.length} out</button><button type="button" class="btn sm ghost" id="blur-all-ok">They are all fine</button></div>`}`;
+    const goTo = (b, sel) => {
+      const same = S.v.well === b.well && S.v.field === b.field;
+      S.v.well = b.well; S.v.field = b.field; S.v.frame = b.frame; if (sel !== undefined) S.v.sel = sel;
+      if (same) { loadFrame(); loadScatter(); selInfo(); } else renderViewer();
+    };
+    $$('[data-blurgo]').forEach((x) => x.onclick = () => goTo(sg[+x.dataset.blurgo]));
+    const ex = () => S.st.experiment.settings.excluded || [];
+    $$('[data-blurout]').forEach((x) => x.onclick = () => saveExcluded(ex().concat([sg[+x.dataset.blurout].tag]), 'Left out of the results.'));
+    const okSave = async (tags, msg) => { try { const r = await api('settings', { focus_ok: (S.st.experiment.settings.focus_ok || []).concat(tags) }); S.st = r.state; markSaved(); toast(msg); loadChecks(); } catch (err) { fail(err); } };
+    $$('[data-blurok]').forEach((x) => x.onclick = () => okSave([sg[+x.dataset.blurok].tag], 'Marked as fine.'));
+    const ao = $('#blur-all-out'); if (ao) ao.onclick = () => saveExcluded(ex().concat(sg.map((b) => b.tag)), `${sg.length} images left out of the results.`);
+    const ak = $('#blur-all-ok'); if (ak) ak.onclick = () => okSave(sg.map((b) => b.tag), 'Marked as fine.');
+    const bc = $('#blur-check'); if (bc) bc.onclick = async () => { try { await api('focus_check', {}); startPolling(); } catch (err) { fail(err); } };
+    const bt = $('#blur-thr'); if (bt) bt.onchange = async () => { try { const r = await api('settings', { focus_threshold: +bt.value }); S.st = r.state; markSaved(); loadChecks(); } catch (err) { fail(err); } };
+    S.v.goTo = goTo;
+  }
+  // suggested removals, learned from hers
+  if (!db) { dx.innerHTML = ''; return; }
+  if (!db.ready) {
+    dx.innerHTML = `<strong style="font-size:14px">Suggested removals</strong>
+      <p class="small muted" style="margin:6px 0">Remove objects that are not cells (click one, then Delete or “Remove in every image”). After ${db.need} removals, Mitosight learns what you remove and suggests more like it${db.n_pos ? ` (${db.n_pos} removed so far)` : ''}.</p>`;
+    return;
+  }
+  const here = (S.v.cells || []).filter((c) => c.debris != null);
+  const cv = db.cv || {};
+  dx.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><strong style="font-size:14px">Suggested removals</strong>
+      <span class="small muted" style="display:flex;gap:6px;align-items:center">when at least <select class="input" id="db-thr" style="height:30px;font-size:12px;padding:0 6px" aria-label="Suggest when at least this sure">${[0.5, 0.6, 0.7, 0.8, 0.9].map((v) => `<option value="${v}" ${Math.abs(db.threshold - v) < 1e-6 ? 'selected' : ''}>${Math.round(v * 100)}%</option>`).join('')}</select> sure</span></div>
+    <p class="small muted" style="margin:6px 0">Learned from the ${db.n_pos_tracks} objects you removed${db.n_kept ? ` and ${db.n_kept} you marked “not debris”` : ''}, mostly by ${esc((db.top || []).join(', '))}. Tested on objects it had not seen, it found ${pctTxt(cv.recall)} of your removals and flagged ${pctTxt(cv.flagged)} of the other objects (some may be debris you have not removed yet).</p>
+    <p class="small" style="margin:6px 0"><strong>${db.total}</strong> object${db.total === 1 ? '' : 's'} suggested in the experiment${here.length ? `, ${here.length} in this image (pink dashed circles)` : ''}.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <label class="chip"><input type="checkbox" id="db-show" ${S.v.showDebris !== false ? 'checked' : ''}>Show in the image</label>
+      ${db.total ? `<button type="button" class="btn sm" id="db-next" title="Go to the next suggestion and select it">Review next</button>` : ''}
+      ${here.length ? `<button type="button" class="btn sm" id="db-here">Remove the ${here.length} here</button>` : ''}
+      ${db.total ? `<button type="button" class="btn sm ghost" id="db-all">Remove all ${db.total}</button>` : ''}</div>`;
+  $('#db-show').onchange = (ev) => { S.v.showDebris = ev.target.checked; if (debrisShown()) loadCells(); else drawIds(); };
+  $('#db-thr').onchange = async (ev) => { try { const r = await api('settings', { debris_threshold: +ev.target.value }); S.st = r.state; markSaved(); loadChecks(); } catch (err) { fail(err); } };
+  const nx = $('#db-next');
+  if (nx) nx.onclick = () => {
+    const list = db.suggestions || [];
+    if (!list.length) return;
+    S.v.dbIdx = ((S.v.dbIdx == null ? -1 : S.v.dbIdx) + 1) % list.length;
+    const t = list[S.v.dbIdx];
+    S.v.goTo({ well: t.well, field: t.field, frame: t.frame }, t.key);
+  };
+  const removeTracks = async (keys, msg) => { try { await api('debris_remove', { tracks: keys }); afterRemoval(msg); } catch (err) { fail(err); } };
+  const dh = $('#db-here'); if (dh) dh.onclick = () => removeTracks(here.map((c) => c.key), `Removed ${here.length} suggested object${here.length === 1 ? '' : 's'} from every image.`);
+  const da = $('#db-all');
+  if (da) da.onclick = () => {
+    if (da.dataset.armed !== '1') { da.dataset.armed = '1'; da.textContent = `Click again to remove ${db.total}`; setTimeout(() => { if (da.isConnected) { da.dataset.armed = ''; da.textContent = `Remove all ${db.total}`; } }, 4000); return; }
+    removeTracks((db.suggestions || []).map((x) => x.key), `Removed ${db.total} suggested objects from every image.`);
+  };
 }
 
 function setUseRes(what) {
@@ -790,7 +886,7 @@ function loadFrame() {
   prefetch(f + 1);
   if (S.v.playing) prefetch(f + 2); else prefetch(f - 1);
   updateUseRes();
-  if (S.v.ids || S.v.sel || S.v.spot || movieRemovals().length) loadCells(); else { S.v.cells = null; S.v.patches = []; drawIds(); }
+  if (S.v.ids || S.v.sel || S.v.spot || movieRemovals().length || debrisShown()) loadCells(); else { S.v.cells = null; S.v.patches = []; drawIds(); }
   updateRemovedList();
   if (!S.v.playing) {
     api(`stats?well=${S.v.well}&field=${S.v.field}&frame=${f}`).then((st) => {
@@ -814,6 +910,7 @@ async function loadCells() {
     S.v.cellsAt = want;
     drawIds();
     selInfo();
+    if (S.v.debris && S.v.debris.ready) renderChecks();  // "n in this image"
   } catch (e) { /* not critical */ }
 }
 
@@ -829,6 +926,7 @@ function drawIds() {
   const cross = (x, y, r, col, w) => `<path d="M${x - r} ${y - r}L${x + r} ${y + r}M${x + r} ${y - r}L${x - r} ${y + r}" stroke="${col}" stroke-width="${w}" stroke-linecap="round" fill="none"/>`;
   const rw = Math.max(2, 2.2 * k).toFixed(1);
   for (const c of S.v.cells) if (c.removed) out += cross(c.x, c.y, npx * 0.32, '#FF9A3C', rw);
+  if (S.v.showDebris !== false) for (const c of S.v.cells) if (c.debris != null) out += `<circle cx="${c.x}" cy="${c.y}" r="${(npx * 0.7).toFixed(1)}" fill="none" stroke="#F472D0" stroke-width="${rw}" stroke-dasharray="${(4 * k).toFixed(1)} ${(3 * k).toFixed(1)}"><title>Suggested as debris (${Math.round(c.debris * 100)}%)</title></circle>`;
   for (const p of S.v.patches || []) out += cross(p.x, p.y, npx * 0.45, '#FF9A3C', rw) + `<circle cx="${p.x}" cy="${p.y}" r="${(npx * 0.75).toFixed(1)}" fill="none" stroke="#FF9A3C" stroke-width="${rw}" stroke-dasharray="${(4 * k).toFixed(1)} ${(3 * k).toFixed(1)}"/>`;
   if (S.v.spot && S.v.spot.frame === S.v.frame) out += `<circle cx="${S.v.spot.x}" cy="${S.v.spot.y}" r="${(npx * 0.5).toFixed(1)}" fill="none" stroke="#FFFFFF" stroke-width="${rw}"/>`;
   for (const c of S.v.cells) {
@@ -952,7 +1050,7 @@ async function afterRemoval(message) {
   S.v.ver++;
   markSaved();
   await refreshState();
-  loadFrame(); loadScatter(); selInfo();
+  loadFrame(); loadScatter(); selInfo(); loadChecks();
   if (message) toast(message);
 }
 
@@ -1001,13 +1099,15 @@ function selInfo() {
   const [w, f, id] = S.v.sel.split('-');
   const now = c ? (c.removed ? `<span style="color:#FF9A3C">removed by hand (${c.removed === 'track' ? 'every image' : 'this image'})</span>`
     : `<span style="color:${PH_TXT[c.call]}">${PH_LABEL[c.call]}${c.interp ? ' (no nucleus signal; position from phase contrast)' : ''}</span>`) : '<span class="muted">not in this frame</span>';
+  const sug = c && c.debris != null ? `<span style="color:#F472D0">suggested as debris (${Math.round(c.debris * 100)}% sure)</span>` : '';
   const rm = !c ? '' : c.removed
     ? `<button class="btn sm" id="sel-back">Count it again</button>`
     : `<button class="btn sm" id="sel-rm" title="Not a cell (debris, a bright spot, a double count): leave it out of the counts in this image only. Key: Delete">Remove here</button><button class="btn sm" id="sel-rm-all" title="Leave this object out of every image and every result: its whole track, from when it appears until it divides or disappears">Remove in every image</button>`
       + (S.v.layers.has('confluence') && S.v.click && S.v.click.frame === S.v.frame ? `<button class="btn sm" id="sel-rm-area" title="Leave the blue area you clicked out of confluence and colonies in this image">Don't count its confluence area</button>` : '');
-  box.innerHTML = `<div class="sel-info"><strong>Cell ${esc(id)}</strong><span class="muted">${esc(w)} · field ${esc(f)}</span>${now}
+  box.innerHTML = `<div class="sel-info"><strong>Cell ${esc(id)}</strong><span class="muted">${esc(w)} · field ${esc(f)}</span>${now}${sug}${sug ? '<button class="btn sm" id="sel-keep" title="It is a cell: stop suggesting it, and teach the model">Not debris</button>' : ''}
     <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">${rm}<button class="btn sm" id="sel-open">Open in Single cells</button><button class="btn sm" id="sel-tree">Family tree</button><button class="btn sm" id="sel-clear" aria-label="Clear selection">${ICON.x}</button></span></div>`;
   $('#sel-clear').onclick = () => { S.v.sel = null; loadFrame(); selInfo(); };
+  const kp = $('#sel-keep'); if (kp) kp.onclick = async () => { try { await api('debris_keep', { key: S.v.sel }); afterRemoval('Marked as a cell: it will not be suggested again.'); } catch (err) { fail(err); } };
   $('#sel-open').onclick = () => openTrack(S.v.sel, false);
   $('#sel-tree').onclick = () => openTrack(S.v.sel, true);
   const a = $('#sel-rm'); if (a) a.onclick = () => handRemove('object');
