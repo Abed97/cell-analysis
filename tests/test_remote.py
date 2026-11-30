@@ -211,3 +211,67 @@ def test_hardware_names():
     assert remote.hardware_label("MacBook Air", "Apple M1") == "MacBook Air (M1)"
     assert remote.hardware_label("Mac Studio", "Apple M2 Max") == "Mac Studio (M2 Max)"
     assert remote.hardware_label("MacBook Pro", "Quad-Core Intel Core i7") == "MacBook Pro (Intel)"
+
+
+def test_both_macs_meet_at_the_top_of_the_onedrive(tmp_path):
+    root = tmp_path / "Library" / "CloudStorage" / "OneDrive-McGillUniversity"
+    (root / "IP3-35 for new app" / "Exp").mkdir(parents=True)
+    (root / "Other").mkdir()
+    a = remote.shared_dir(str(root / "IP3-35 for new app"))  # the MacBook picked a subfolder
+    b = remote.shared_dir(str(root / "Other"))  # the Mac mini another one
+    assert a == b == root.resolve()
+    assert remote.rel_of(root / "IP3-35 for new app" / "Exp", a) == "IP3-35 for new app/Exp"
+    assert remote.sync_root(tmp_path / "Dropbox" / "Lab") == tmp_path / "Dropbox" / "Lab"  # elsewhere: as chosen
+
+
+def test_a_request_nobody_starts_is_stopped_with_a_reason(shared, monkeypatch):
+    monkeypatch.setattr(remote, "NO_PICKUP_S", 1)
+    monkeypatch.setattr(remote, "POLL_S", 0.2)
+    as_mac("MacBook Air (M1)", "uuid-air")
+    rid = remote.submit(Experiment(shared / "Exp 1"), "analysis", shared)
+    with pytest.raises(remote.Stalled) as e:
+        remote.wait(shared / "Exp 1", shared, rid, lambda **kw: None, threading.Event())
+    assert "No other Mac has checked in" in e.value.info["cause"] and "Mac mini" in e.value.info["fix"]
+    assert (remote.queue_dir(shared) / f"{rid}.cancel.json").exists()
+    # the Mac mini, coming up later, does not start it
+    as_mac("Mac mini (M4)", "uuid-mini")
+    assert remote.next_request(shared) is None
+    assert remote.read_json(remote.queue_dir(shared) / f"{rid}.status.json")["state"] == "cancelled"
+
+
+def test_diagnosis_names_the_likely_cause(shared):
+    as_mac("Mac mini (M4)", "uuid-mini")
+    remote.LOOP.update({"last_error": "PermissionError: [Errno 1] Operation not permitted", "error_at": __import__("time").time()})
+    remote.heartbeat(shared, None, 10)
+    remote.LOOP.update({"last_error": None, "error_at": None})
+    as_mac("MacBook Air (M1)", "uuid-air")
+    rid = remote.submit(Experiment(shared / "Exp 1"), "analysis", shared)
+    d = remote.diagnose(shared, rid, __import__("time").time())
+    assert d["who"] == "Mac mini (M4)" and "problem with the shared folder" in d["cause"]
+    assert any("Mac mini (M4)" in f and "Operation not permitted" in f for f in d["facts"])
+    text = remote.report_text(shared, rid, __import__("time").time())
+    assert "Likely cause" in text and "SHARED FOLDER QUEUE" in text and f"{rid}.request.json" in text
+    assert "PermissionError" in remote.explain_error(PermissionError(1, "x")) or "Privacy" in remote.explain_error(PermissionError(1, "x"))
+
+
+def test_older_mac_with_the_same_name_is_not_mistaken_for_this_one(shared):
+    import time as _t
+
+    q = remote.queue_dir(shared, create=True)
+    remote.write_json(q / "worker Isabella's Mac.json", {"name": "Isabella's Mac", "updated": _t.time()})  # old version
+    as_mac("MacBook Air (M1)", "uuid-air", "Isabella's Mac")
+    remote.LOOP["state"] = "off"  # this Mac is not listening, so the fresh record is the other Mac
+    assert [w["name"] for w in remote.others(shared)] == ["Isabella's Mac"]
+
+
+def test_a_mac_that_stopped_listening_says_so(shared):
+    import time as _t
+
+    as_mac("Mac mini (M4)", "uuid-mini")
+    remote.heartbeat(shared, None, 10, listening=False, reason="“Run analyses sent from my other Macs” was turned off")
+    as_mac("MacBook Air (M1)", "uuid-air")
+    rid = remote.submit(Experiment(shared / "Exp 1"), "analysis", shared)
+    d = remote.diagnose(shared, rid, _t.time())
+    assert "not listening" in d["cause"] and "turned off" in d["cause"]
+    msg, who = remote.waiting_message(shared, rid, _t.time())
+    assert who == "Mac mini (M4)" and "not listening" in msg

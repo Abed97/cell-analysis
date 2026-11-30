@@ -38,6 +38,20 @@ KEY_FILES = ("cells.pkl", "tracks.pkl", "meta.json")
 FINISHED = ("done", "failed", "cancelled")
 
 IMAGES_PATIENCE_S = 3600  # images that stop arriving for an hour: give up and say so
+NO_PICKUP_S = float(os.environ.get("PIPFUCCI_NO_PICKUP_S") or 120)  # nobody starts it this long: stop, say why
+SILENT_S = 120  # no news at all from the working Mac for this long: stop waiting (it may carry on)
+
+# What this Mac's listening loop is doing, for Settings and the diagnostics.
+LOOP = {"state": "off", "reason": "", "last_loop": None, "last_beat": None, "last_error": None, "error_at": None,
+        "loops": 0, "queue": None}
+
+
+class Stalled(RuntimeError):
+    """The other Mac did not start (or stopped answering): .info says why, in words."""
+
+    def __init__(self, message: str, info: dict):
+        super().__init__(message)
+        self.info = info
 
 _hw_cache: list = []
 
@@ -154,12 +168,26 @@ def prefs() -> dict:
             "worker": bool(p.get("worker"))}
 
 
+def sync_root(d: Path) -> Path:
+    """The top of the cloud folder that d is in (~/Library/CloudStorage/OneDrive-McGillUniversity), or
+    d itself outside the cloud folders. Both Macs then meet in the same place whichever folder inside
+    OneDrive each one was pointed at, and experiments anywhere in that OneDrive can be sent."""
+    parts = d.parts
+    for i in range(len(parts) - 1):
+        if parts[i] == "Library" and parts[i + 1] == "CloudStorage" and len(parts) > i + 2:
+            return Path(*parts[: i + 3])
+    return d
+
+
 def shared_dir(path: str | None = None) -> Path | None:
     p = path if path is not None else prefs()["shared"]
     if not p:
         return None
     d = Path(p).expanduser()
-    return d.resolve() if d.is_dir() else None
+    if not d.is_dir():
+        return None
+    root = sync_root(d.resolve())
+    return root if root.is_dir() else d.resolve()
 
 
 def queue_dir(shared: Path, create: bool = False) -> Path:
@@ -227,13 +255,17 @@ def workers(shared: Path | None) -> list[dict]:
         if not isinstance(d, dict) or not d.get("name"):
             continue
         age = now - float(d.get("updated", 0))
-        out.append({**d, "age_s": round(age), "online": age < ONLINE_S, "seen": ago(age), "me": is_me(d)})
+        me = is_me(d)
+        if me and not d.get("id") and age < ONLINE_S and LOOP["state"] != "listening":
+            me = False  # an older Mitosight on a Mac with the same name as this one: it is not this Mac
+        out.append({**d, "age_s": round(age), "online": age < ONLINE_S, "seen": ago(age), "me": me})
     return sorted(out, key=lambda d: d["age_s"])
 
 
 def others(shared: Path | None) -> list[dict]:
     """The other Macs that analyse, the ones that are on first."""
-    return sorted((w for w in workers(shared) if not w["me"]), key=lambda w: (not w["online"], w["age_s"]))
+    return sorted((w for w in workers(shared) if not w["me"]),
+                  key=lambda w: (not w["online"], w.get("listening") is False, w["age_s"]))
 
 
 def plan(exp) -> dict | None:
@@ -399,12 +431,14 @@ def waiting_message(shared: Path, rid: str, created: float) -> tuple[str, str]:
     if w.get("version") and _vt(w["version"]) < _vt(_version()):
         note = f" ({who} has Mitosight {w['version']}, this Mac {_version()}: update it there)"
     sent = ago(time.time() - created)
-    if not w["online"]:
-        return (f"Waiting for {who}, last seen {w['seen']}: it starts when that Mac is on, with Mitosight open{note}", who)
+    if w.get("listening") is False:
+        return (f"Waiting: {who} is not listening ({w.get('reason') or 'its setting is off'}){note}", who)
+    if not w["online"] or w["age_s"] > FRESH_S:
+        return (f"Waiting for {who}, last checked in {w['seen']}: it starts when that Mac is on, with Mitosight open{note}", who)
     heard_after = float(w.get("updated", 0)) > created + 20  # its heartbeat is newer than the request
     if heard_after and rid not in (w.get("sees") or []):
         return (f"Sent {sent}. Waiting for OneDrive to bring the request to {who}{note}", who)
-    if w.get("busy") and w.get("busy") != rid or w.get("doing"):
+    if (w.get("busy") and w.get("busy") != rid or w.get("doing")) and w["age_s"] <= FRESH_S:
         what = w.get("doing") or "another analysis"
         return (f"{who} is busy with {what}; this one starts next{note}", who)
     return (f"Sent {sent} to {who}; waiting for it to start{note}", who)
@@ -420,7 +454,9 @@ def wait(exp_folder: Path, shared: Path, rid: str, report, cancel: threading.Eve
     arrivals = None
     req = read_json(q / f"{rid}.request.json") or {}
     created = float(req.get("created", time.time()))
+    t0 = time.time()  # this Mac's clock, for "nothing has moved"
     last, last_t = {}, 0.0
+    moved, sign = time.time(), None
     while True:
         st = read_json(q / f"{rid}.status.json") or {}
         if st:
@@ -428,6 +464,27 @@ def wait(exp_folder: Path, shared: Path, rid: str, report, cancel: threading.Eve
         elif last and time.time() - last_t < 120:  # the sync is replacing the file: keep the last news
             st = last
         state = st.get("state")
+        # movement: any change in the status, or the working Mac checking in while it works on this
+        w = next((x for x in others(shared) if x.get("busy") == rid), None)
+        now_sign = (st.get("updated"), st.get("stage"), st.get("fraction"), w.get("updated") if w else None)
+        if now_sign != sign:
+            sign, moved = now_sign, time.time()
+        if not cancel.is_set() and cancel_sent is None:
+            if state is None and time.time() - max(t0, created) > NO_PICKUP_S:
+                info = diagnose(shared, rid, created)
+                write_json(q / f"{rid}.cancel.json", {"id": rid, "from": me, "from_id": computer_id(), "at": time.time(),
+                                                      "why": "not started within 2 minutes"})
+                lim = f"{NO_PICKUP_S / 60:g} minutes" if NO_PICKUP_S >= 60 else f"{NO_PICKUP_S:g} s"
+                info["limit"] = lim
+                raise Stalled(f"Stopped: {info['who']} did not start the analysis within {lim}. {info['cause']}", info)
+            if state in ("claimed", "running") and time.time() - moved > SILENT_S:
+                info = diagnose(shared, rid, created)
+                info["limit"] = f"{SILENT_S / 60:g} minutes"
+                info["cause"] = (f"No news from {st.get('host', 'the other Mac')} for {info['limit']} (it was at "
+                                 f"“{st.get('stage', '…')}”). It may be asleep or offline; if it is only sleeping it carries on, "
+                                 "and opening this experiment again picks the results up.")
+                info["running"] = True
+                raise Stalled("Stopped waiting: " + info["cause"], info)
         if cancel.is_set() and cancel_sent is None and state not in FINISHED:
             write_json(q / f"{rid}.cancel.json", {"id": rid, "from": me, "from_id": computer_id(), "at": time.time()})
             cancel_sent = time.time()
@@ -623,14 +680,23 @@ def process(req: dict, shared: Path, report, cancel: threading.Event, workers_n=
         raise
 
 
-def heartbeat(shared: Path, busy: str | None = None, cores: int | None = None, doing: str | None = None) -> None:
+FRESH_S = 90  # a listening Mac checks in every 30 s: older than this, it has stopped listening
+
+
+def heartbeat(shared: Path, busy: str | None = None, cores: int | None = None, doing: str | None = None,
+              listening: bool = True, reason: str = "") -> None:
     """This Mac is there: who it is, what it is doing, and which requests the sync has brought it."""
     hw = hardware()
     q = queue_dir(shared, create=True)
     sees = sorted((p.name.split(".")[0] for p in q.glob("*.request.json")), reverse=True)[:40]
+    import platform
+
     write_json(q / f"worker {_safe(hw['id'])}.json",
                {"name": hw["name"], "id": hw["id"], "computer": hw["computer"], "version": _version(),
-                "updated": time.time(), "busy": busy, "doing": doing, "cores": cores, "sees": sees})
+                "updated": time.time(), "busy": busy, "doing": doing, "cores": cores, "sees": sees,
+                "listening": listening, "reason": reason,
+                "diag": {"macos": platform.mac_ver()[0], "shared": str(shared), "chosen": prefs()["shared"],
+                         "last_error": LOOP["last_error"], "error_at": LOOP["error_at"], "loops": LOOP["loops"]}})
     for old in {hw["computer"], hw["name"]}:  # the file earlier versions wrote for this Mac
         p = q / f"worker {_safe(old)}.json"
         d = read_json(p) if p.exists() else None
@@ -681,18 +747,36 @@ class WorkerLoop(threading.Thread):
             try:
                 pr = prefs()
                 shared = shared_dir(pr["shared"]) if pr["worker"] else None
+                LOOP["last_loop"] = time.time()
+                if shared is None and getattr(self, "_last_shared", None) is not None:
+                    try:  # say goodbye, so the other Macs know at once that this one stopped listening
+                        heartbeat(self._last_shared, None, os.cpu_count(), listening=False,
+                                  reason="“Run analyses sent from my other Macs” was turned off" if not pr["worker"]
+                                  else "its shared folder is not found")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._last_shared = None
                 if shared is None:
+                    LOOP.update({"state": "off" if not pr["worker"] else "no-folder", "queue": None,
+                                 "reason": "“Run analyses sent from my other Macs” is off" if not pr["worker"]
+                                 else ("No shared folder is chosen" if not pr["shared"]
+                                       else f"The shared folder is not on this Mac: {pr['shared']}")})
                     if awake:
                         macos.end_activity("remote-worker")
                         awake = False
                     time.sleep(10)
                     continue
+                LOOP["queue"] = str(queue_dir(shared))
+                self._last_shared = shared
                 if not awake:  # keep the Mac from sleeping while it waits for work (the display may sleep)
                     awake = macos.begin_activity("Waiting for analyses from your other Macs", "remote-worker")
                 now = time.time()
                 if now - self._beat >= HEARTBEAT_S:
                     heartbeat(shared, self.current, os.cpu_count(), None if self.current else self.doing())
                     self._beat = now
+                    LOOP["last_beat"] = now
+                LOOP["state"], LOOP["reason"] = "listening", ""
+                LOOP["loops"] += 1
                 if now - self._tidied > 3600:
                     tidy(shared)
                     self._tidied = now
@@ -701,8 +785,11 @@ class WorkerLoop(threading.Thread):
                     req = next_request(shared)
                     if req is not None:
                         self._start(req, shared)
-            except Exception:  # noqa: BLE001 - keep listening whatever happens
+            except Exception as e:  # noqa: BLE001 - keep listening whatever happens, and say what went wrong
                 traceback.print_exc()
+                LOOP.update({"state": "error", "last_error": f"{type(e).__name__}: {e}", "error_at": time.time(),
+                             "reason": explain_error(e)})
+                self._beat = 0.0  # try the heartbeat again next time round
             time.sleep(5)
         if awake:
             macos.end_activity("remote-worker")
@@ -721,3 +808,139 @@ class WorkerLoop(threading.Thread):
                 self.on_done(folder)
 
         self.start_job("remote", fn, label)
+
+
+# ------------------------------------------------------------ diagnostics
+def explain_error(e: BaseException) -> str:
+    """A folder error in words she can act on."""
+    if isinstance(e, PermissionError):
+        return ("macOS is not letting Mitosight use the shared folder. Open System Settings › Privacy & Security, and "
+                "allow Mitosight to access the OneDrive folder (or files and folders); then quit and reopen Mitosight.")
+    if isinstance(e, FileNotFoundError):
+        return "The shared folder is missing on this Mac: choose it again in Settings."
+    if isinstance(e, OSError) and getattr(e, "errno", None) in (28,):
+        return "This Mac's disk is full."
+    return f"The shared folder could not be used: {type(e).__name__}: {e}"
+
+
+def _writable(q: Path) -> str | None:
+    """None if this Mac can write in the queue folder, else why not."""
+    try:
+        q.mkdir(exist_ok=True)
+        t = q / f".write-test {_safe(computer_id())}.tmp"
+        t.write_text("ok")
+        ok = t.read_text() == "ok"
+        t.unlink()
+        return None if ok else "a test file came back different"
+    except Exception as e:  # noqa: BLE001
+        return explain_error(e)
+
+
+def diagnose(shared: Path | None, rid: str | None = None, created: float | None = None) -> dict:
+    """Why a request is not moving: who it waits for, the likely cause, what to do, and the facts."""
+    facts = []
+    me = hardware()
+    facts.append(f"This Mac: {me['name']} (“{me['computer']}”), Mitosight {_version()}")
+    if shared is None:
+        return {"who": "the other Mac", "cause": "This Mac has no shared folder.",
+                "fix": "Settings › Analyse on another Mac: choose the OneDrive folder.", "facts": facts}
+    q = queue_dir(shared)
+    facts.append(f"Shared folder: {shared} (chosen: {prefs()['shared']})")
+    bad = _writable(q)
+    facts.append("This Mac can write in the shared folder" if bad is None else f"This Mac cannot write there: {bad}")
+    ws = others(shared)
+    for w in ws:
+        dg = w.get("diag") or {}
+        err = f"; last problem: {dg['last_error']} ({ago(time.time() - float(dg['error_at']))})" if dg.get("last_error") and dg.get("error_at") else ""
+        facts.append(f"Other Mac: {w['name']} (“{w.get('computer', '?')}”), Mitosight {w.get('version', '?')}, "
+                     f"{'on' if w['online'] else 'not seen'} – last checked in {w['seen']}"
+                     f"{', busy' if w.get('busy') else ''}{(', doing ' + w['doing']) if w.get('doing') else ''}"
+                     f", sees {len(w.get('sees') or [])} request(s){err}; its shared folder: {dg.get('shared', '?')}")
+    if not ws:
+        facts.append("No other Mac has ever checked in to this shared folder")
+    if rid:
+        facts.append(f"Request {rid}, sent {ago(time.time() - (created or time.time()))}")
+    w = next((x for x in ws if x["online"]), ws[0] if ws else None)
+    who = w["name"] if w else "the Mac mini"
+    if bad is not None:
+        cause, fix = f"This Mac cannot use the shared folder: {bad}", bad
+    elif w is None:
+        cause = "No other Mac has checked in to the shared folder."
+        fix = ("On the Mac mini: open Mitosight and update it, then Settings › Analyse on another Mac: tick “Run analyses "
+               "sent from my other Macs” and choose a folder in the same OneDrive. That section then says whether it is "
+               "listening, and if not, why. Check that OneDrive is signed in to the same account and not paused there.")
+    elif w.get("listening") is False:
+        cause = f"{who} is not listening: {w.get('reason') or 'its setting is off'}."
+        fix = f"On {who}: Settings › Analyse on another Mac › tick “Run analyses sent from my other Macs”."
+    elif not w["online"] or w["age_s"] > FRESH_S:
+        cause = (f"{who} stopped checking in {w['seen']}: it went to sleep or was turned off, Mitosight was closed "
+                 "(or its “Run analyses sent from my other Macs” turned off), or OneDrive is paused on it.")
+        fix = (f"Wake {who}, open Mitosight on it (Settings › Analyse on another Mac should say “Listening”), and check "
+               "that OneDrive is running. In System Settings › Energy, turn on “Prevent automatic sleeping when the "
+               "display is off”.")
+    elif w.get("version") and _vt(w["version"]) < _vt(_version()):
+        cause = f"{who} has an older Mitosight ({w['version']})."
+        fix = f"Open Mitosight on {who} and click Update."
+    elif (w.get("diag") or {}).get("last_error") and time.time() - float((w.get("diag") or {}).get("error_at") or 0) < 600:
+        cause = f"{who} has a problem with the shared folder: {w['diag']['last_error']}."
+        fix = f"On {who}, Settings › Analyse on another Mac says what to do."
+    elif rid and float(w.get("updated", 0)) > (created or 0) + 20 and rid not in (w.get("sees") or []):
+        cause = f"OneDrive has not brought the request to {who} yet."
+        fix = ("Check that OneDrive is running and up to date on both Macs (its menu-bar icon), that neither is paused, "
+               "and that both are signed in to the same account.")
+    elif (w.get("busy") and w.get("busy") != rid) or w.get("doing"):
+        cause = f"{who} is busy with {w.get('doing') or 'another analysis'}."
+        fix = "Wait for it to finish, or cancel that analysis on it."
+    else:
+        cause = f"{who} is on and sees the request but did not start it."
+        fix = "Send the diagnostics to Abed."
+    return {"who": who, "cause": cause, "fix": fix, "facts": facts}
+
+
+def report_text(shared: Path | None, rid: str | None = None, created: float | None = None, log: Path | None = None) -> str:
+    """Everything needed to see why the Macs do not work together, as text to send."""
+    import platform
+
+    lines = [f"Mitosight diagnostics, {time.strftime('%Y-%m-%d %H:%M:%S %Z')}", ""]
+    d = diagnose(shared, rid, created)
+    lines += [f"Likely cause: {d['cause']}", f"What to do: {d['fix']}", ""]
+    lines += [f"- {f}" for f in d["facts"]]
+    hw = hardware()
+    lines += ["", "THIS MAC", f"- model: {hw.get('model')} / {hw.get('chip')} / id {hw['id'][:8]}…",
+              f"- macOS {platform.mac_ver()[0] or platform.platform()}", f"- settings: {prefs()}",
+              f"- listening loop: {LOOP['state']}{(' – ' + LOOP['reason']) if LOOP['reason'] else ''}"
+              f"; last loop {ago(time.time() - LOOP['last_loop']) if LOOP['last_loop'] else 'never'}"
+              f"; last check-in {ago(time.time() - LOOP['last_beat']) if LOOP['last_beat'] else 'never'}"
+              f"; last problem: {LOOP['last_error'] or 'none'}"]
+    if shared is not None:
+        q = queue_dir(shared)
+        lines += ["", f"SHARED FOLDER QUEUE ({q})"]
+        try:
+            files = sorted(q.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True) if q.is_dir() else []
+        except OSError as e:
+            files = []
+            lines.append(f"- cannot list it: {explain_error(e)}")
+        now = time.time()
+        for p in files[:60]:
+            try:
+                stt = p.stat()
+                cloud = " (only in the cloud)" if _dataless(p) else ""
+                lines.append(f"- {p.name}: {stt.st_size} bytes, changed {ago(now - stt.st_mtime)}{cloud}")
+            except OSError as e:
+                lines.append(f"- {p.name}: {e}")
+            if p.name.startswith("worker ") or p.name.endswith((".status.json", ".cancel.json")):
+                rec = read_json(p)
+                if isinstance(rec, dict):
+                    rec = {k: v for k, v in rec.items() if k not in ("sees", "manifest", "settings", "images")}
+                    lines.append(f"    {json.dumps(rec, default=str)[:600]}")
+            elif p.name.endswith(".request.json"):
+                rec = read_json(p) or {}
+                lines.append(f"    job {rec.get('job')} from {rec.get('from')} for {rec.get('rel')}, "
+                             f"{len(rec.get('images') or {})} images, version {rec.get('version')}")
+    if log is not None and log.exists():
+        try:
+            tail = log.read_text(errors="replace").splitlines()[-80:]
+            lines += ["", f"END OF THE LOG ({log})"] + tail
+        except OSError:
+            pass
+    return "\n".join(lines)[:60000]

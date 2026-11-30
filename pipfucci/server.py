@@ -122,7 +122,9 @@ class AppState:
                     self.progress.update({"running": False, "stage": "Cancelled", "error": None, "cancelled": True})
                 else:
                     traceback.print_exc()
-                    self.progress.update({"running": False, "stage": "Failed", "error": str(e)})
+                    # the other Mac did not start (or stopped answering): keep the diagnosis for the window
+                    self.progress.update({"running": False, "stage": "Failed", "error": str(e),
+                                          "stalled": getattr(e, "info", None)})
 
         self.job = threading.Thread(target=target, daemon=True)
         self.job.start()
@@ -623,10 +625,14 @@ def need_results():
     return exp
 
 
-def _remote_or_here(name: str, exp, local) -> dict:
-    """Run a heavy job here, or on the other Mac through the shared folder (Settings)."""
+def _remote_or_here(name: str, exp, local, here: bool = False) -> dict:
+    """Run a heavy job here, or on the other Mac through the shared folder (Settings); here=True runs
+    it on this Mac whatever Settings say (after the other Mac did not start it)."""
     from . import remote
 
+    if here:
+        STATE.start_job(name, local)
+        return {"ok": True}
     try:
         p = remote.plan(exp)
     except Exception:  # noqa: BLE001 - a broken shared folder never blocks working here
@@ -641,6 +647,56 @@ def _remote_or_here(name: str, exp, local) -> dict:
     rid = remote.submit(exp, name, p["shared"])
     STATE.start_job(name, lambda report: follow_remote(exp.folder, p["shared"], rid, report), where=p["target"])
     return {"ok": True, "remote": p["target"]}
+
+
+SUPPORT_EMAIL = ""  # where "Email to Abed" sends the diagnostics (empty: she fills in the address)
+
+
+def _diag_context():
+    from . import remote
+
+    shared = remote.shared_dir()
+    rid = created = None
+    exp = STATE.exp
+    if exp is not None and shared is not None:
+        rel = remote.rel_of(exp.folder, shared)
+        q = remote.queue_dir(shared)
+        newest = None
+        for p in sorted(q.glob("*.request.json"), reverse=True) if q.is_dir() else []:
+            r = remote.read_json(p)
+            if isinstance(r, dict) and r.get("rel") == rel and remote.mine(r):
+                newest = r
+                break
+        if newest:
+            rid, created = newest["id"], float(newest.get("created", 0)) or None
+    return shared, rid, created
+
+
+def diagnostics() -> dict:
+    """Why the Macs are not working together: a sentence, what to do, and the full report."""
+    from . import remote
+
+    shared, rid, created = _diag_context()
+    info = remote.diagnose(shared, rid, created)
+    return {**info, "loop": dict(remote.LOOP), "text": remote.report_text(shared, rid, created, app_data_dir() / "pip-fucci.log")}
+
+
+def send_diagnostics(b: dict) -> dict:
+    """Save the report on the Desktop and open an email to Abed with it (or copy it: the window does that)."""
+    import urllib.parse
+
+    d = diagnostics()
+    desk = Path.home() / "Desktop"
+    folder = desk if desk.is_dir() else app_data_dir()
+    path = folder / f"Mitosight diagnostics {time.strftime('%Y-%m-%d %H%M%S')}.txt"
+    path.write_text(d["text"], encoding="utf-8")
+    if b.get("how") == "email":
+        body = (d["text"][:5000] + f"\n\n(The full report is on the Desktop: {path.name}. Please attach it.)")
+        url = "mailto:" + urllib.parse.quote(SUPPORT_EMAIL) + "?" + urllib.parse.urlencode(
+            {"subject": f"Mitosight diagnostics ({d['who']})", "body": body}, quote_via=urllib.parse.quote)
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", url])
+    return {"saved": str(path), "text": d["text"]}
 
 
 def follow_remote(folder, shared, rid: str, report) -> None:
@@ -712,7 +768,8 @@ def remote_state() -> dict:
             "shared": pr["shared"], "shared_ok": shared is not None,
             "shared_name": shared.name if shared else None, "run_on": pr["run_on"], "worker": pr["worker"],
             "workers": remote.workers(shared), "plan": remote.plan_info(STATE.exp),
-            "working_on": getattr(w, "current", None)}
+            "working_on": getattr(w, "current", None), "root": str(shared) if shared else None,
+            "loop": {**remote.LOOP, "beat_ago": remote.ago(time.time() - remote.LOOP["last_beat"]) if remote.LOOP["last_beat"] else None}}
 
 
 def remote_prefs(b: dict) -> dict:
@@ -907,7 +964,7 @@ def box_stats(q: dict) -> dict:
     return res
 
 
-def run_analysis():
+def run_analysis(here: bool = False):
     exp = need_exp()
 
     from .updater import load_prefs
@@ -917,23 +974,25 @@ def run_analysis():
     def job(report):
         exp.run(progress=report, cancel=STATE.cancel, workers=workers)
 
-    return _remote_or_here("analysis", exp, job)
+    return _remote_or_here("analysis", exp, job, here=here)
 
 
-def run_remask():
+def run_remask(here: bool = False):
     exp = need_results()
     from .updater import load_prefs
 
     workers = load_prefs().get("workers") or None
-    return _remote_or_here("remask", exp, lambda report: exp.remask(progress=report, cancel=STATE.cancel, workers=workers))
+    return _remote_or_here("remask", exp, lambda report: exp.remask(progress=report, cancel=STATE.cancel, workers=workers),
+                           here=here)
 
 
-def run_remeasure():
+def run_remeasure(here: bool = False):
     exp = need_results()
     from .updater import load_prefs
 
     workers = load_prefs().get("workers") or None
-    return _remote_or_here("measure", exp, lambda report: exp.remeasure(progress=report, cancel=STATE.cancel, workers=workers))
+    return _remote_or_here("measure", exp, lambda report: exp.remeasure(progress=report, cancel=STATE.cancel, workers=workers),
+                           here=here)
 
 
 def run_retrack():
@@ -1025,6 +1084,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, render.encode(arr, "PNG"), "image/png")
             if ep not in QUIET:
                 STATE.last_req = time.time()
+            if ep == "diagnostics":
+                return self._json(diagnostics())
             if ep in CACHED and not q.get("save"):
                 return self._json(cached(ep, q))
             if ep == "km":  # with save: the table as CSV next to the figures
@@ -1105,7 +1166,9 @@ class Handler(BaseHTTPRequestHandler):
                                    "mode": exp.meta.get("gating", "lines"), "wanted": exp.settings.gate_mode,
                                    "note": exp.meta.get("gmm_note")})
             if ep == "run":
-                return self._json(run_analysis())
+                return self._json(run_analysis(here=bool(b.get("here"))))
+            if ep == "send_diagnostics":
+                return self._json(send_diagnostics(b))
             if ep == "retrack":
                 return self._json(run_retrack())
             if ep == "demo":
@@ -1160,7 +1223,14 @@ class Handler(BaseHTTPRequestHandler):
                 exp.update_settings({"linked": [p for p in exp.settings.linked if p != b.get("path")]})
                 return self._json(state())
             if ep == "remask":
-                return self._json(run_remask())
+                return self._json(run_remask(here=bool(b.get("here"))))
+            if ep == "rerun_stalled":  # the job the other Mac did not start: again there, or here
+                job, here = STATE.progress.get("job"), bool(b.get("here"))
+                if job == "remask":
+                    return self._json(run_remask(here=here))
+                if job == "measure":
+                    return self._json(run_remeasure(here=here))
+                return self._json(run_analysis(here=here))
             if ep == "debris_remove":
                 return self._json(debris_remove(b))
             if ep == "debris_keep":

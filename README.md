@@ -160,6 +160,26 @@ Mac's "I'm here" note are small files in "Mitosight jobs" inside the shared fold
 one Mac only so OneDrive never has to merge two versions. Experiments outside the shared folder are
 analysed on the Mac they are opened on.
 
+The Macs meet in a folder “Mitosight jobs” at the top of the OneDrive (or other cloud folder in
+~/Library/CloudStorage) that the shared folder is in, whichever folder inside it each Mac was
+pointed at; experiments anywhere in that OneDrive can be sent. Each Mac checks in there every 30 s
+while it listens, and says goodbye when its setting is turned off.
+
+**When nothing happens.** A request that the other Mac has not started within 2 minutes is
+stopped (and cancelled, so it never starts later behind her back). The window then says why, in
+words: no other Mac has checked in; it stopped checking in (asleep, Mitosight closed, OneDrive
+paused); it is not listening; it has an older Mitosight; it has a folder problem (for example macOS
+not letting Mitosight use the OneDrive folder, with what to do); OneDrive has not brought the
+request over; or it is busy. Buttons: *Analyse on this Mac instead*, *Try again*, *Copy diagnostics*
+and *Email diagnostics to Abed*. If a started analysis goes silent for 2 minutes the window stops
+waiting but leaves it running there (opening the experiment again picks up the results). On the Mac
+that analyses, Settings › Analyse on another Mac says whether it is listening, when it last checked
+in, or why not. The diagnostics (also in Settings, on both Macs) are a text report: the likely
+cause, both Macs' names, versions, settings and last check-ins, what each can see and write in the
+shared folder, the queue's files, and the end of the log; *Email* opens a message with it and saves
+it on the Desktop. Before this, a failed job also froze the progress display (the window took the
+failure for a dropped connection); failures now show at once.
+
 Each Mac is told apart by its hardware (its hardware UUID) and shown by its model and chip, from
 System Information: "Mac mini (M4)", "MacBook Air (M1)". Earlier versions used the name in System
 Settings, so two Macs with the same name (one set up from the other) each took the other's requests

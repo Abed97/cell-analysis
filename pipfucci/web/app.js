@@ -34,6 +34,14 @@ async function api(path, body) {
   return j;
 }
 
+// The job's progress. A failed job reports its error in the progress itself: that is news to show,
+// not a failed request (api() would throw on it, and the window would wait forever).
+async function progressApi() {
+  const r = await fetch('/api/progress');
+  if (!r.ok) throw new Error('Request failed: progress');
+  return r.json();
+}
+
 function toast(msg, opts = {}) {
   const box = document.getElementById('toast');
   const el = document.createElement('div');
@@ -128,7 +136,7 @@ function startPolling(force = false) {
   const tick = async () => {
     if (gen !== S.pollGen) return;
     let p;
-    try { p = await api('progress'); misses = 0; } catch (e) {
+    try { p = await progressApi(); misses = 0; } catch (e) {
       misses++;
       setTimeout(tick, Math.min(5000, 500 * 2 ** Math.min(misses, 4)));
       return;
@@ -161,7 +169,7 @@ setInterval(async () => {
     if (Date.now() - (S.lastProgressAt || Date.now()) > 15000) startPolling(true);
     return;
   }
-  try { const p = await api('progress'); if (p.running) startPolling(); else renderJobPill(p); } catch (e) { /* offline */ }
+  try { const p = await progressApi(); if (p.running) startPolling(); else renderJobPill(p); } catch (e) { /* offline */ }
   return;
 }, 5000);
 document.addEventListener('visibilitychange', () => {
@@ -294,9 +302,39 @@ function runCard(e) {
         ? `<br><span style="color:#F7DFA0">${esc(rm.target)} has an older Mitosight (${esc(rm.version)}). Open Mitosight on it and click Update, so both Macs analyse the same way.</span>` : ''}</div>`
       : rm.why ? `<div class="small muted" style="margin-top:4px">${esc(rm.why)}</div>` : '';
     body = `<div class="runbar"><div>${msg}${where}${e.channels_ok ? '' : `<div class="small" style="color:#F7DFA0;margin-top:4px">${esc(e.channels_msg)}</div>`}</div><div style="display:flex;gap:10px;flex-wrap:wrap">${btns}</div></div>`;
-    if (p.error) body = `<div class="err">The last run failed: ${esc(p.error)}</div>` + body;
+    if (p.stalled) body = stalledHTML(p.stalled) + body;
+    else if (p.error) body = `<div class="err">The last run failed: ${esc(p.error)}</div>` + body;
   }
   return `<section class="card" aria-label="Analysis">${body}</section>`;
+}
+
+// The other Mac did not start the analysis within 2 minutes (or stopped answering): why, and what now.
+function stalledHTML(st) {
+  return `<div class="err" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+    <strong>${st.running ? 'Stopped waiting for' : 'Stopped: nothing happened on'} ${esc(st.who)} after ${esc(st.limit || '2 minutes')}.</strong>
+    <span>${esc(st.cause)}</span><span><strong>What to do:</strong> ${esc(st.fix)}</span>
+    <details><summary class="small">Details</summary><ul class="small" style="margin:6px 0 0;padding-left:18px">${(st.facts || []).map((f) => `<li>${esc(f)}</li>`).join('')}</ul></details>
+    <span style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn sm primary" data-stall="here">Analyse on this Mac instead</button>
+      <button class="btn sm" data-stall="again">Try ${esc(st.who)} again</button>
+      <button class="btn sm" data-stall="copy">Copy diagnostics</button>
+      <button class="btn sm" data-stall="email">Email diagnostics to Abed</button></span></div>`;
+}
+
+async function diagAction(what) {
+  try {
+    if (what === 'copy') {
+      const d = await api('diagnostics');
+      await navigator.clipboard.writeText(d.text);
+      toast('Diagnostics copied: paste them into a message to Abed.');
+    } else if (what === 'email') {
+      const r = await api('send_diagnostics', { how: 'email' });
+      toast(`An email is ready to send (the full report is on the Desktop: ${r.saved.split('/').pop()}).`, { ms: 12000 });
+    } else if (what === 'save') {
+      const r = await api('send_diagnostics', { how: 'save' });
+      toast('Saved the diagnostics.', { action: { label: 'Show in Finder', fn: () => api('reveal', { path: r.saved }).catch(fail) }, ms: 12000 });
+    }
+  } catch (err) { fail(err); }
 }
 
 function dataCard(e) {
@@ -418,6 +456,12 @@ function renderExperiment() {
   $('#btn-other').onclick = chooseFolder;
   $('#btn-reveal').onclick = () => api('reveal', { path: e.summary.folder }).catch(fail);
   const run = $('#btn-run'); if (run) run.onclick = async () => { try { await api('run', {}); await refreshState(); render(); } catch (err) { fail(err); } };
+  $$('[data-stall]').forEach((b) => b.onclick = async () => {
+    const w = b.dataset.stall;
+    if (w === 'here' || w === 'again') {
+      try { await api('rerun_stalled', { here: w === 'here' }); await refreshState(); render(); } catch (err) { fail(err); }
+    } else diagAction(w);
+  });
   const rt = $('#btn-retrack'); if (rt) rt.onclick = async () => { try { await api('retrack', {}); await refreshState(); render(); } catch (err) { fail(err); } };
   const nx = $('#btn-next'); if (nx) nx.onclick = () => setView('viewer');
   const cc = $('#btn-cancel'); if (cc) cc.onclick = () => api('cancel', {}).catch(fail);
@@ -2060,13 +2104,27 @@ async function renderRemoteSettings(r) {
       <span style="display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap"><button class="btn sm" id="r-login">Open Mitosight when this Mac starts</button><span class="small muted" id="r-login-msg"></span></span></span></div>` : ''}
     <div class="setrow"><div class="lbl"><label for="r-runon">Run analyses on</label><span>Experiments inside the shared folder are analysed on the chosen Mac; others stay on this Mac.</span></div>
       <select class="input" id="r-runon" style="flex:0 0 220px" ${r.shared_ok ? '' : 'disabled'}><option value="here" ${r.run_on !== 'remote' ? 'selected' : ''}>This Mac</option><option value="remote" ${r.run_on === 'remote' ? 'selected' : ''}>${target ? esc(target.name) : 'The other Mac'}</option></select></div>
-    ${wl ? `<ul class="small" style="margin:8px 0 0;padding-left:18px;color:var(--text2)">${wl}</ul>` : r.shared_ok ? '<p class="small muted" style="margin:8px 0 0">No Mac has “Run analyses sent from my other Macs” on yet.</p>' : ''}`;
+    ${wl ? `<ul class="small" style="margin:8px 0 0;padding-left:18px;color:var(--text2)">${wl}</ul>` : r.shared_ok ? '<p class="small muted" style="margin:8px 0 0">No Mac has “Run analyses sent from my other Macs” on yet.</p>' : ''}
+    ${r.root ? `<p class="small muted" style="margin:8px 0 0">The Macs meet in “Mitosight jobs” at the top of this OneDrive: <span class="mono">${esc(prettyCloud(r.root))}</span>.</p>` : ''}
+    ${listenHTML(r)}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center"><span class="small muted">Not working?</span>
+      <button class="btn sm" data-diag="copy">Copy diagnostics</button><button class="btn sm" data-diag="email">Email diagnostics to Abed</button><button class="btn sm ghost" data-diag="save">Save to the Desktop</button></div>`;
+  $$('[data-diag]', box).forEach((b) => b.onclick = () => diagAction(b.dataset.diag));
   const save = async (patch) => { try { const n = await api('remote_prefs', patch); renderRemoteSettings(n); await refreshState(); if (S.view === 'experiment') render(); } catch (e) { fail(e); } };
   $('#r-pick').onclick = async () => { try { const n = await api('pick_shared', {}); renderRemoteSettings(n); await refreshState(); } catch (e) { fail(e); } };
   $('#r-worker').onchange = (ev) => save({ worker: ev.target.checked });
   $('#r-runon').onchange = (ev) => save({ run_on: ev.target.value });
   const lg = $('#r-login');
   if (lg) lg.onclick = async () => { try { await api('login_item', {}); $('#r-login-msg').textContent = 'Done: Mitosight opens when this Mac starts.'; } catch (e) { $('#r-login-msg').textContent = e.message || String(e); } };
+}
+
+// On the Mac that analyses: is it listening, and if not, why (what Settings say, or the folder error).
+function listenHTML(r) {
+  if (!r.worker) return '';
+  const l = r.loop || {};
+  if (l.state === 'listening') return `<div class="info" style="margin-top:8px">${ICON.check}<span>Listening: this Mac checked in to the shared folder ${esc(l.beat_ago || 'just now')}${r.working_on ? ', and is analysing something sent from another Mac' : ''}.</span></div>`;
+  const why = l.reason || 'starting…';
+  return `<div class="err" style="margin-top:8px"><strong>Not listening.</strong> ${esc(why)}${l.last_error ? `<br><span class="small mono">${esc(l.last_error)}</span>` : ''}</div>`;
 }
 
 // ---------------------------------------------------------------- start
