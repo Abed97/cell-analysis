@@ -9,6 +9,7 @@ everything that is not well/field/time, and each group is mapped to a channel.
 from __future__ import annotations
 
 import re
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -249,6 +250,23 @@ def _read_tiff(path: str) -> np.ndarray:
             raise first from None
 
 
+SLOW_ERRNOS = {60, 35, 4, 11, 110}  # timed out, try again, interrupted (macOS and Linux numbers)
+
+
+def patiently(fn, waits=(1, 2, 4, 8, 15, 30)):
+    """Run fn, retrying while the file system says it timed out: a file only in the cloud (OneDrive,
+    iCloud) is downloaded when it is opened, and macOS gives up on a slow download with "Operation
+    timed out" although the next try usually works."""
+    for i in range(len(waits) + 1):
+        try:
+            return fn()
+        except OSError as e:
+            slow = getattr(e, "errno", None) in SLOW_ERRNOS or "timed out" in str(e).lower()
+            if not slow or i == len(waits):
+                raise
+            time.sleep(waits[i])
+
+
 def read_channel(path: str | None) -> np.ndarray | None:
     if not path:
         return None
@@ -256,7 +274,7 @@ def read_channel(path: str | None) -> np.ndarray | None:
     if "#" in path:
         path, sub = path.rsplit("#", 1)
     try:
-        img = _read_tiff(path)
+        img = patiently(lambda: _read_tiff(path))
     except Exception as e:
         raise RuntimeError(f"Could not read image {Path(path).name}: {e}") from None
     if img.ndim == 3 and img.shape[-1] in (3, 4):

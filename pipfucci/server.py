@@ -972,9 +972,18 @@ def run_analysis(here: bool = False):
     workers = load_prefs().get("workers") or None
 
     def job(report):
+        download_first(exp, report)
         exp.run(progress=report, cancel=STATE.cancel, workers=workers)
 
     return _remote_or_here("analysis", exp, job, here=here)
+
+
+def download_first(exp, report) -> None:
+    """Images kept only in the cloud (OneDrive) are downloaded before the analysis, a few at a time with
+    progress, instead of one by one in the middle of it (where a slow download made it fail)."""
+    from . import remote
+
+    remote.ensure_images(Path(exp.folder), remote.image_list(exp), report, STATE.cancel, "this Mac")
 
 
 def run_remask(here: bool = False):
@@ -982,7 +991,8 @@ def run_remask(here: bool = False):
     from .updater import load_prefs
 
     workers = load_prefs().get("workers") or None
-    return _remote_or_here("remask", exp, lambda report: exp.remask(progress=report, cancel=STATE.cancel, workers=workers),
+    return _remote_or_here("remask", exp, lambda report: (download_first(exp, report),
+                                                         exp.remask(progress=report, cancel=STATE.cancel, workers=workers)),
                            here=here)
 
 
@@ -991,7 +1001,8 @@ def run_remeasure(here: bool = False):
     from .updater import load_prefs
 
     workers = load_prefs().get("workers") or None
-    return _remote_or_here("measure", exp, lambda report: exp.remeasure(progress=report, cancel=STATE.cancel, workers=workers),
+    return _remote_or_here("measure", exp, lambda report: (download_first(exp, report),
+                                                          exp.remeasure(progress=report, cancel=STATE.cancel, workers=workers)),
                            here=here)
 
 

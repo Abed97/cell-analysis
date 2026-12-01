@@ -208,9 +208,12 @@ def rel_of(folder: Path, shared: Path | None) -> str | None:
 
 
 def write_json(path: Path, obj) -> None:
-    tmp = path.with_name(path.name + ".part")
-    tmp.write_text(json.dumps(obj, indent=1))
-    os.replace(tmp, path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.part")
+    try:
+        tmp.write_text(json.dumps(obj, indent=1))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def read_json(path: Path):
@@ -600,14 +603,19 @@ def ensure_images(folder: Path, images: dict, rep, cancel: threading.Event, me: 
     t0 = time.time()
 
     def fetch(p: Path) -> None:
-        with open(p, "rb") as fh:
-            while fh.read(1 << 22):
-                if cancel.is_set():
-                    return
+        from .io_incucyte import patiently
+
+        def read_all():
+            with open(p, "rb") as fh:
+                while fh.read(1 << 22):
+                    if cancel.is_set():
+                        return
+
+        patiently(read_all)
 
     rep(stage=f"Downloading the images onto {me} (0 of {len(todo)})", fraction=0.0, done=0, total=len(todo),
         unit="images", eta_s=None)
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:  # OneDrive times out when asked for too many at once
         futs = [ex.submit(fetch, p) for p in todo]
         for i, f in enumerate(as_completed(futs), 1):
             if cancel.is_set():
@@ -617,7 +625,9 @@ def ensure_images(folder: Path, images: dict, rep, cancel: threading.Event, me: 
             try:
                 f.result()
             except OSError as e:
-                raise RuntimeError(f"{me} could not download an image from the shared folder: {e}") from e
+                raise RuntimeError(f"OneDrive did not download an image onto {me} ({e}). Check the internet connection and "
+                                   "that OneDrive is running; or in Finder, right-click the experiment folder › Always Keep "
+                                   "on This Device, wait until it is downloaded, and try again.") from e
             el = time.time() - t0
             rep(stage=f"Downloading the images onto {me} ({i} of {len(todo)})", fraction=i / len(todo), done=i,
                 total=len(todo), unit="images", eta_s=el / i * (len(todo) - i) if i >= 5 else None)
@@ -866,9 +876,11 @@ def diagnose(shared: Path | None, rid: str | None = None, created: float | None 
         cause, fix = f"This Mac cannot use the shared folder: {bad}", bad
     elif w is None:
         cause = "No other Mac has checked in to the shared folder."
-        fix = ("On the Mac mini: open Mitosight and update it, then Settings › Analyse on another Mac: tick “Run analyses "
-               "sent from my other Macs” and choose a folder in the same OneDrive. That section then says whether it is "
-               "listening, and if not, why. Check that OneDrive is signed in to the same account and not paused there.")
+        fix = (f"On the Mac mini: open Mitosight and update it to {_version()} (earlier versions check in somewhere else), "
+               "then Settings › Analyse on another Mac: tick “Run analyses sent from my other Macs” and choose a folder in "
+               "the same OneDrive. That section then says whether it is listening, and if not, why. Check that OneDrive "
+               "is running there, signed in to the same account and not paused. Then click Copy diagnostics on the Mac "
+               "mini too, and send them.")
     elif w.get("listening") is False:
         cause = f"{who} is not listening: {w.get('reason') or 'its setting is off'}."
         fix = f"On {who}: Settings › Analyse on another Mac › tick “Run analyses sent from my other Macs”."

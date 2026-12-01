@@ -275,3 +275,38 @@ def test_a_mac_that_stopped_listening_says_so(shared):
     assert "not listening" in d["cause"] and "turned off" in d["cause"]
     msg, who = remote.waiting_message(shared, rid, _t.time())
     assert who == "Mac mini (M4)" and "not listening" in msg
+
+
+def test_slow_cloud_reads_are_retried(monkeypatch):
+    from pipfucci import io_incucyte as io
+
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise OSError(60, "Operation timed out")
+        return "image"
+
+    assert io.patiently(flaky, waits=(0, 0, 0)) == "image" and len(calls) == 3
+    with pytest.raises(FileNotFoundError):  # other errors are not waited for
+        io.patiently(lambda: (_ for _ in ()).throw(FileNotFoundError(2, "gone")), waits=(0, 0))
+
+
+def test_saves_at_the_same_moment_do_not_collide(tmp_path):
+    from pipfucci.settings import load_json, save_json
+
+    errors = []
+
+    def save(i):
+        try:
+            for k in range(30):
+                save_json(tmp_path / "recent.json", {"who": i, "k": k})
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    th = [threading.Thread(target=save, args=(i,)) for i in range(6)]
+    [t.start() for t in th]
+    [t.join() for t in th]
+    assert not errors and load_json(tmp_path / "recent.json")["k"] == 29
+    assert not list(tmp_path.glob(".*.tmp"))

@@ -180,6 +180,13 @@ shared folder, the queue's files, and the end of the log; *Email* opens a messag
 it on the Desktop. Before this, a failed job also froze the progress display (the window took the
 failure for a dropped connection); failures now show at once.
 
+**Images only in the cloud.** OneDrive keeps files "online-only" until they are opened, and macOS
+gives up on a slow download with "Operation timed out", which used to stop an analysis halfway.
+Before an analysis (and new confluence masks, and measuring), the images that are only in the cloud
+are now downloaded first, four at a time with progress (*Downloading the images onto this Mac*), and
+every read of an image retries for about a minute while OneDrive catches up. To avoid the wait, in
+Finder right-click the experiment folder › *Always Keep on This Device*.
+
 Each Mac is told apart by its hardware (its hardware UUID) and shown by its model and chip, from
 System Information: "Mac mini (M4)", "MacBook Air (M1)". Earlier versions used the name in System
 Settings, so two Macs with the same name (one set up from the other) each took the other's requests
