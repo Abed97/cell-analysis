@@ -286,6 +286,9 @@ function runCard(e) {
     } else if (e.stale === 'tracking') {
       msg = `<strong>Tracking settings changed</strong><span class="muted"> · updating tracks takes seconds; segmentation is kept.</span>`;
       btns = `<button class="btn" id="btn-run">Re-run everything</button><button class="btn primary" id="btn-retrack">Update tracking</button>`;
+    } else if (e.track_outdated && !e.old_format) {
+      msg = `<strong>Better colourless-cell recognition</strong><span class="muted"> · colourless cells (dashed circles) are now only kept where no nucleus was detected, one per spot, and while phase contrast still shows the cell. Update tracking to apply it: segmentation, gates, plate map and removals are kept.</span>`;
+      btns = `<button class="btn" id="btn-next">Look at current results</button><button class="btn primary" id="btn-retrack">Update tracking</button>`;
     } else if (e.old_format) {
       msg = `<strong>Analysed with an earlier version</strong><span class="muted"> · re-run to get background removal, tracking through colourless cells and confluence of all cells. Plate map, gates and settings are kept.</span>`;
       btns = `<button class="btn" id="btn-next">Look at current results</button><button class="btn primary" id="btn-run">Re-run analysis</button>`;
@@ -983,7 +986,7 @@ function drawIds() {
   for (const c of S.v.cells) {
     const sel = c.key === S.v.sel;
     const col = sel ? '#FFFFFF' : c.excluded ? '#6B7480' : PH_TXT[c.call] || '#FFFFFF';
-    if (c.interp && !c.removed && (S.v.layers.has('cl') || sel)) out += clCircle(c, npx, k, sel);
+    if ((c.cl ?? c.interp) && !c.removed && (S.v.layers.has('cl') || sel)) out += clCircle(c, npx, k, sel);
     if (!S.v.ids && !sel) continue;
     if (S.v.ids || sel) out += `<text x="${c.x}" y="${(c.y - npx * 0.62).toFixed(1)}" text-anchor="middle" font-size="${(sel ? fs * 1.25 : fs).toFixed(1)}" fill="${col}" stroke-width="${(fs / 4).toFixed(1)}">${c.id}</text>`;
   }
@@ -1164,7 +1167,7 @@ function selInfo() {
   const c = (S.v.cells || []).find((x) => x.key === S.v.sel);
   const [w, f, id] = S.v.sel.split('-');
   const now = c ? (c.removed ? `<span style="color:#FF9A3C">removed by hand (${c.removed === 'track' ? 'every image' : 'this image'})</span>`
-    : `<span style="color:${c.interp ? '#C9CED4' : PH_TXT[c.call]}">${c.interp ? `Colourless: no green or red nucleus here. It ${clWords(c)}; phase contrast still shows a cell where it was last seen, so it is followed (not counted in Nuclei here or the gates). If nothing is there, Remove in every image.` : PH_LABEL[c.call]}</span>`) : '<span class="muted">not in this frame</span>';
+    : `<span style="color:${(c.cl ?? c.interp) ? '#C9CED4' : PH_TXT[c.call]}">${(c.cl ?? c.interp) ? `Colourless: no green or red nucleus here. It ${clWords(c)}; phase contrast still shows the cell, so it is followed (not counted in Nuclei here or the gates). If nothing is there, Remove in every image.` : c.interp ? `${PH_LABEL[c.call]}, too faint to outline: followed on phase contrast` : PH_LABEL[c.call]}</span>`) : '<span class="muted">not in this frame</span>';
   const sug = c && c.debris != null ? `<span style="color:#F472D0">suggested as debris (${Math.round(c.debris * 100)}% sure)</span>` : '';
   const rm = !c ? '' : c.removed
     ? `<button class="btn sm" id="sel-back">Count it again</button>`

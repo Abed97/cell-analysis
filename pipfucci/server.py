@@ -174,6 +174,7 @@ def experiment_state(exp) -> dict:
         "derived": s.derived(),
         "has_results": exp.has_results,
         "stale": exp.stale,
+        "track_outdated": exp.track_outdated(),
         "channels_ok": ok,
         "channels_msg": msg,
         "movies": [{"well": m["well"], "field": m["field"], "shape": m.get("shape")}
@@ -1040,10 +1041,13 @@ def run_remeasure(here: bool = False):
 
 def run_retrack():
     exp = need_results()
+    from .updater import load_prefs
+
+    workers = load_prefs().get("workers") or None
 
     def job(report):
-        report(stage="Re-linking tracks", fraction=0.3)
-        exp.retrack()
+        download_first(exp, report)  # following cells in phase contrast reads the images
+        exp.retrack(progress=report, cancel=STATE.cancel, workers=workers)
 
     STATE.start_job("retrack", job)
     return {"ok": True}

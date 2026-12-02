@@ -537,12 +537,13 @@ def frame_cells(exp: Experiment, well: str, field: int, frame: int) -> dict:
     except Exception:  # noqa: BLE001 - suggestions never stop the viewer
         debris = {}
     cl = colourless_context(exp, well, field, frame, sub)
+    is_cl = colourless_rows(sub)
     cells = []
-    for lbl, k, t, x, y, p, i in zip(sub.index, sub["track"], sub["tid"], sub["x"], sub["y"], sub[col],
-                                     sub["interp"] if "interp" in sub else [False] * len(sub)):
+    for lbl, k, t, x, y, p, i, ic in zip(sub.index, sub["track"], sub["tid"], sub["x"], sub["y"], sub[col],
+                                         sub["interp"] if "interp" in sub else [False] * len(sub), is_cl):
         rm = "object" if lbl in rows else "track" if k in tracks else None
         cells.append({"key": k, "id": int(t), "x": round(float(x), 1), "y": round(float(y), 1), "call": int(p),
-                      "interp": bool(i), "excluded": k in ex, "removed": rm,
+                      "interp": bool(i), "cl": bool(ic), "excluded": k in ex, "removed": rm,
                       "rid": which.get(lbl if rm == "object" else k, -1) if rm else -1,
                       "debris": debris.get(k) if not rm and not i else None, **(cl.get(k, {}) if i else {})})
     mv = f"{well}_{int(field)}"
@@ -629,6 +630,18 @@ def cohort_paths(exp: Experiment, wells: list[str], min_frames: int = 3) -> list
     return paths
 
 
+def colourless_rows(sub) -> np.ndarray:
+    """Filled-in positions that are colourless cells: followed on phase contrast and read as Dim by the
+    gates. A filled-in position where the gates see green or red is a faint cell that segmentation
+    did not outline, not a colourless one: it stays in its track but is not drawn or counted as such."""
+    if "interp" not in sub:
+        return np.zeros(len(sub), bool)
+    out = sub["interp"].values.astype(bool)
+    if "call" in sub:
+        out = out & (sub["call"].values == 3)
+    return out
+
+
 def detection_stats(exp: Experiment, well: str, field: int, frame: int) -> dict:
     c = exp.cells
     sub = c[(c["well"] == well) & (c["field"] == field) & (c["frame"] == frame)]
@@ -636,7 +649,7 @@ def detection_stats(exp: Experiment, well: str, field: int, frame: int) -> dict:
     gone = exp.removed_rows(sub) | sub["track"].isin(tracks).values  # removed by hand: not counted
     n_removed = int(gone.sum())
     sub = sub[~gone]
-    n_interp = int(sub["interp"].sum()) if "interp" in sub else 0
+    n_interp = int(colourless_rows(sub).sum())
     sub = sub[~sub["interp"]] if "interp" in sub else sub
     conf = ncol = acol = None
     m = exp.meta.get("movies", {}).get(f"{well}_{field}")

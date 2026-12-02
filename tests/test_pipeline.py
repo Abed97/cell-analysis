@@ -743,8 +743,11 @@ def test_phase_follower_follows_a_moving_cell():
     f.image = lambda t: imgs.get(t)
     x, y = 60.0, 100.0
     for t in range(1, 6):
-        (x, y), = f(t - 1, t, [(x, y)])
+        (x, y, ok), = f(t - 1, t, [(x, y)])
+        assert ok
     assert abs(x - 75) <= 1 and abs(y - 100) <= 1
+    (_, _, ok), = f(0, 1, [(180.0, 40.0)])  # flat background: nothing there to follow
+    assert not ok
     assert f(0, 1, [(3.0, 100.0)]) == [None]  # at the edge
 
 
@@ -757,7 +760,9 @@ def test_colourless_cells_are_followed_and_explained(exp):
     assert cl and all(("cl_since_h" in x) or ("cl_until_h" in x) for x in cl)
     assert all(x["cl_since_h"] > 0 for x in cl if "cl_since_h" in x)
     st = analysis.detection_stats(exp, row["well"], int(row["field"]), int(row["frame"]))
-    assert st["colourless"] == len([x for x in cl if not x["removed"]])
+    assert st["colourless"] == len([x for x in cl if x["cl"] and not x["removed"]])
+    # measured like nuclei, the gates read (nearly) all of them as Dim
+    assert analysis.colourless_rows(c).sum() >= 0.9 * c["interp"].sum()
 
 
 def test_exported_image_draws_colourless_cells(exp):
@@ -767,7 +772,8 @@ def test_exported_image_draws_colourless_cells(exp):
     row = c[c["interp"]].iloc[0]
     w, f, fr = row["well"], int(row["field"]), int(row["frame"])
     p = annotate.parts(exp, w, f, fr, {"phase", "cl"})
-    assert len(p["colourless"]) == int(((c["well"] == w) & (c["field"] == f) & (c["frame"] == fr) & c["interp"]).sum())
+    here = c[(c["well"] == w) & (c["field"] == f) & (c["frame"] == fr)]
+    assert len(p["colourless"]) == int(analysis.colourless_rows(here).sum())
     assert not annotate.parts(exp, w, f, fr, {"phase"})["colourless"]
     svg = annotate.svg(p, exp.settings.pixel_um, {"nucleus_px": exp.derived_numbers()["nucleus_px"]})
     assert 'id="colourless-cells"' in svg
@@ -776,3 +782,66 @@ def test_exported_image_draws_colourless_cells(exp):
     r = 0.55 * exp.derived_numbers()["nucleus_px"] * 2
     ring = im[int(y * 2 - r) - 2:int(y * 2 - r) + 3, int(x * 2) - 6:int(x * 2) + 7]
     assert (ring == annotate.CL_RGB).all(axis=-1).any() or (ring == 0).all(axis=-1).any()
+
+
+def test_colourless_circles_are_free_and_one_per_spot(exp):
+    """No colourless position sits on a detected nucleus, and no two share a spot."""
+    from scipy.spatial import cKDTree
+
+    from pipfucci.experiment import movie_key
+    from pipfucci.pipeline import MovieMasks, NucleusCover
+
+    c = exp.cells
+    npx = exp.derived_numbers()["nucleus_px"]
+    for (w, f), mv in c[c["interp"]].groupby(["well", "field"]):
+        cov = NucleusCover(MovieMasks(exp.results_dir / "masks" / movie_key(w, int(f))), {}, npx)
+        for fr, g in mv.groupby("frame"):
+            assert all(cov.cover(int(fr), x, y) <= NucleusCover.MAX_COVER for x, y in zip(g["x"], g["y"]))
+            if len(g) > 1:
+                d = cKDTree(g[["x", "y"]].values).query(g[["x", "y"]].values, k=2)[0][:, 1]
+                assert d.min() >= 0.8 * npx - 1e-6
+
+
+def test_one_per_spot_keeps_the_best_supported():
+    from pipfucci.pipeline import _one_per_spot
+
+    virt = [(1, 10, 100.0, 100.0), (2, 10, 105.0, 100.0), (3, 10, 160.0, 100.0)]
+    real = {1: np.array([2]), 2: np.array([9]), 3: np.array([0])}
+    keep = _one_per_spot(virt, real, nucleus_px=20)
+    assert sorted(v[0] for v in keep) == [2, 3]  # 2 was coloured 1 frame ago, 1 eight frames ago
+
+
+def test_nucleus_cover():
+    from pipfucci.pipeline import NucleusCover
+
+    lab = np.zeros((100, 100), np.uint16)
+    lab[40:60, 40:60] = 1
+
+    class M:
+        def labels(self, t):
+            return lab
+
+    cov = NucleusCover(M(), {}, nucleus_px=20)
+    assert cov.cover(0, 50, 50) > 0.95 and cov(0, 50, 50)
+    assert cov.cover(0, 15, 15) == 0.0 and not cov(0, 15, 15)
+    assert 0 < cov.cover(0, 35, 50) < 0.5
+    assert cov.cover(0, 0, 0) == 0.0  # at the corner, part of the circle is off the image
+
+
+def test_no_colourless_phase_gives_no_circles(tmp_path):
+    """PIP-FUCCI-like plate where no cell ever loses its colour: no dashed circles."""
+    folder = make_demo(tmp_path / "nocl", wells={"B2": "slow", "C2": "fast"}, n_frames=30,
+                       colourless={"slow": 0.0, "fast": 0.0})
+    e = Experiment(folder)
+    e.run(workers=1)
+    assert analysis.colourless_rows(e.cells).sum() <= 2
+
+
+def test_update_tracking_for_older_results(exp):
+    from pipfucci import experiment as ex
+
+    assert not exp.track_outdated()
+    exp.meta["run"]["track_version"] = 1
+    assert exp.track_outdated()
+    exp.retrack(workers=1)
+    assert not exp.track_outdated() and exp.meta["run"]["track_version"] == ex.TRACK_VERSION

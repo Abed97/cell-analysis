@@ -207,6 +207,12 @@ def versions() -> dict:
     return out
 
 
+# How colourless cells are found. 2: a filled-in position is dropped where a detected nucleus covers
+# it, one cell per spot, followed in phase contrast with two unmatched frames ending the stretch,
+# measured like a nucleus. Results tracked with an older method are offered "Update tracking".
+TRACK_VERSION = 2
+
+
 def movie_key(well: str, field: int) -> str:
     return f"{well}_{field}"
 
@@ -243,6 +249,12 @@ class Experiment:
     def save(self) -> None:
         save_json(self.results_dir / "experiment.json", {"settings": self.settings.to_dict(), "stale": self.stale,
                                                          "saved": datetime.now().isoformat(timespec="seconds")})
+
+    def track_outdated(self) -> bool:
+        """The results' colourless cells were found with an older method (Update tracking fixes it)."""
+        if self.cells is None or "interp" not in self.cells or not self.meta:
+            return False
+        return int((self.meta.get("run") or {}).get("track_version", 1)) < TRACK_VERSION
 
     def _load_results(self) -> None:
         cp = self.results_dir / "cells.pkl"
@@ -627,11 +639,14 @@ class Experiment:
             "low_conf": sorted(low_conf),
             "times_min": self.index["times_min"],
             "run": {"finished": datetime.now().isoformat(timespec="seconds"), "versions": versions(),
-                    "settings": self.settings.to_dict(), "derived": self.settings.derived()},
+                    "settings": self.settings.to_dict(), "derived": self.settings.derived(),
+                    "track_version": TRACK_VERSION},
         }
 
-    def retrack(self, progress=None) -> None:
-        """Re-link tracks from the saved detections (segmentation is kept)."""
+    def retrack(self, progress=None, cancel: threading.Event | None = None, workers: int | None = None) -> None:
+        """Re-link tracks from the saved detections (segmentation is kept), in parallel like a run."""
+        progress = progress or (lambda **kw: None)
+        cancel = cancel or threading.Event()
         with self.lock:
             sd = self.derived_numbers()
             mf = self.movie_files()
@@ -654,10 +669,23 @@ class Experiment:
                              "mask_dir": str(self.results_dir / "masks" / movie_key(*mv)),
                              "paths": {f: dict(mf.files[mv][f]) for f in mf.frames(mv)}, "ranges": m["ranges"],
                              "removed": self.patch_removals(movie_key(*mv))})
-            results = [track_job(j) for j in jobs]
+        n = max(1, len(jobs))
+        workers = workers or worker_count(n, per_worker_gb=self.worker_gb())
+        state = {"n": 0}
+
+        def tracked():
+            state["n"] += 1
+            progress(stage="Re-linking tracks", done=state["n"], total=n, unit="fields",
+                     fraction=0.05 + 0.9 * state["n"] / n, eta_s=None, workers=workers)
+
+        progress(stage="Re-linking tracks", done=0, total=n, unit="fields", fraction=0.05, eta_s=None, workers=workers)
+        with WorkerPool(min(workers, n)) as pool:
+            results = pool.map(track_job, jobs, cancel, on_frame=tracked)
+        with self.lock:
             keep_meta = self.meta
             self._assemble(results)
             self.meta["run"] = keep_meta.get("run", self.meta["run"])
+            self.meta["run"]["track_version"] = TRACK_VERSION
             self.meta["run"]["settings"] = self.settings.to_dict()
             self.meta["run"]["derived"] = self.settings.derived()
             self.stale = None

@@ -96,8 +96,9 @@ def track_movie(frames: np.ndarray, xy: np.ndarray, red: np.ndarray, green: np.n
     red/green: per-detection intensities (any scale; normalised inside per movie).
     colourless_frames: how long a cell may go without colour and still be followed.
     present(frame, x_reg, y_reg) -> bool: phase contrast shows a cell there (or None).
-    follow(frame_from, frame_to, [(x_reg, y_reg), ...]) -> [(x_reg, y_reg) or None, ...]: where each
-    cell went in phase contrast (None: lost). Without it a colourless cell is kept where it was last seen.
+    follow(frame_from, frame_to, [(x_reg, y_reg), ...]) -> [(x_reg, y_reg, confirmed) or None, ...]: where
+    each cell went in phase contrast (None: it left the field; confirmed False: no good match, so it stays
+    and that frame counts as a miss). Without it a colourless cell is kept where it was last seen.
     """
     n = len(frames)
     out_tid = np.full(n, -1, dtype=np.int64)
@@ -456,16 +457,20 @@ def _extend(items, step, stop, cl_frames, present, occupied, follow):
                     moved[sid] = r
         for sid, v in todo:
             done = step * (t - v["f0"]) > cl_frames
+            seen = True  # phase contrast shows the same cell here
             if not done and follow is not None:
                 r = moved.get(sid)
                 if r is None:
-                    done = True  # lost in phase contrast: it moved away, left, or was never there
+                    done = True  # it left the field
                 else:
-                    v["x"], v["y"], v["at"] = float(r[0]), float(r[1]), t
+                    v["x"], v["y"] = float(r[0]), float(r[1])
+                    seen = len(r) < 3 or bool(r[2])
+                    if seen:
+                        v["at"] = t  # the next match starts from here
             if not done and occupied(t, v["x"], v["y"]):
-                done = True  # a coloured nucleus is there: the cell itself, coloured again, or a neighbour
+                done = True  # a nucleus is there: the cell itself coloured again, or a neighbour
             if not done:
-                if present(t, v["x"], v["y"]):
+                if seen and present(t, v["x"], v["y"]):
                     v["ext"].append((t, v["x"], v["y"]))
                     v["miss"] = 0
                 else:

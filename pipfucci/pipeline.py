@@ -153,8 +153,8 @@ def segment_chunk(job: dict) -> dict:
 class PhaseFollower:
     """Follows colourless cells from one phase-contrast image to the next by their look: the patch
     around the cell is matched (normalised cross-correlation) within the distance a cell can move.
-    A weak match leaves it where it was (the tracker then checks phase contrast still shows a cell);
-    a cell at the edge of the image is leaving the field.
+    A weak match leaves it where it was and counts as a miss (two in a row end the stretch); a cell
+    at the edge of the image is leaving the field.
     Positions are registered (drift-corrected) coordinates, like the tracker's."""
 
     MIN_SCORE = 0.5  # correlation needed to say it is the same cell
@@ -177,8 +177,8 @@ class PhaseFollower:
         return self.cache[t]
 
     def __call__(self, t0, t1, pts):
-        """New position for each point; the old one again when the match is weak (counted as a miss by
-        the caller only if phase contrast shows no cell there either); None when it leaves the field."""
+        """(x, y, True) where each cell went; (old x, old y, False) when nothing matches well (the
+        tracker counts that frame as a miss); None when it is leaving the field."""
         a, b = self.image(t0), self.image(t1)
         if a is None or b is None:
             return list(pts)
@@ -198,11 +198,11 @@ class PhaseFollower:
                 continue
             tpl = _patch(a, Y0, X0, h)
             if tpl.std() < 1e-6 * (abs(tpl.mean()) + 1):
-                out.append((x, y))  # flat: nothing to follow, stay
+                out.append((x, y, False))  # flat: nothing there to follow
                 continue
             cc = match_template(_patch(b, Y1, X1, h + r), tpl)
             iy, ix = np.unravel_index(int(np.argmax(cc)), cc.shape)
-            out.append((x + ix - r, y + iy - r) if cc[iy, ix] >= self.MIN_SCORE else (x, y))
+            out.append((x + ix - r, y + iy - r, True) if cc[iy, ix] >= self.MIN_SCORE else (x, y, False))
         return out
 
 
@@ -218,22 +218,88 @@ def _patch(img: np.ndarray, y: int, x: int, h: int) -> np.ndarray:
     return img[np.ix_(ys, xs)]
 
 
-def _local_signal(img: np.ndarray, x: float, y: float, r: float) -> float:
-    """Mean in a disk minus the median of a surrounding ring (local background)."""
+class NucleusCover:
+    """Is a spot taken by a detected nucleus? A colourless cell cannot sit where segmentation found a
+    green or red nucleus (it would be that nucleus, or on top of it). Uses the saved nucleus labels.
+    Positions are registered coordinates; shifts turn them into image coordinates."""
+
+    MAX_COVER = 0.2  # share of the circle that may overlap nuclei (their edges, a touching neighbour)
+
+    def __init__(self, masks, shifts: dict, nucleus_px: float):
+        self.masks, self.sh = masks, shifts
+        self.r = 0.5 * nucleus_px
+        self.cache: dict = {}
+        R = int(np.ceil(self.r))
+        yy, xx = np.mgrid[-R:R + 1, -R:R + 1]
+        self.R, self.disc = R, (xx * xx + yy * yy) <= self.r * self.r
+
+    def labels(self, t):
+        if t not in self.cache:
+            try:
+                self.cache[t] = self.masks.labels(t)
+            except Exception:  # noqa: BLE001 - no labels: nothing to check against
+                self.cache[t] = None
+            while len(self.cache) > 6:
+                self.cache.pop(next(iter(self.cache)))
+        return self.cache[t]
+
+    def cover(self, t, x, y) -> float:
+        lab = self.labels(t)
+        if lab is None:
+            return 0.0
+        ys, xs = self.sh.get(t, (0.0, 0.0))
+        xi, yi = int(round(x + xs)), int(round(y + ys))
+        R = self.R
+        H, W = lab.shape
+        y0, y1, x0, x1 = yi - R, yi + R + 1, xi - R, xi + R + 1
+        if y0 < 0 or x0 < 0 or y1 > H or x1 > W:
+            cy0, cx0 = max(0, -y0), max(0, -x0)
+            win = lab[max(0, y0):min(H, y1), max(0, x0):min(W, x1)]
+            d = self.disc[cy0:cy0 + win.shape[0], cx0:cx0 + win.shape[1]]
+        else:
+            win, d = lab[y0:y1, x0:x1], self.disc
+        n = int(d.sum())
+        return float(((win > 0) & d).sum()) / n if n else 0.0
+
+    def __call__(self, t, x, y) -> bool:
+        return self.cover(t, x, y) > self.MAX_COVER
+
+
+def _one_per_spot(virt: list, real_frames: dict, nucleus_px: float) -> list:
+    """Two colourless circles on the same spot in one image are one cell at most: keep the one whose
+    track was coloured closest in time (the best supported), drop the others."""
+    by_f: dict = {}
+    for v in virt:
+        by_f.setdefault(int(v[1]), []).append(v)
+    keep = []
+    lim = 0.8 * nucleus_px
+    for f, pts in by_f.items():
+        def age(v):
+            fs = real_frames.get(v[0])
+            return int(np.min(np.abs(fs - f))) if fs is not None and len(fs) else 10 ** 6
+        pts = sorted(pts, key=age)
+        taken = []
+        for v in pts:
+            if all((v[2] - a) ** 2 + (v[3] - b) ** 2 >= lim * lim for a, b in taken):
+                keep.append(v)
+                taken.append((v[2], v[3]))
+    return keep
+
+
+def _disc_mean(img: np.ndarray | None, x: float, y: float, r: float) -> float:
+    """Mean of a background-subtracted image in a nucleus-sized disc: the same measure as a detected
+    nucleus (mean inside its outline), so the phase gates read filled-in positions on the same scale."""
+    if img is None:
+        return np.nan
     h, w = img.shape
-    R = int(np.ceil(r * 2.6)) + 1
+    R = int(np.ceil(r))
     xi, yi = int(round(x)), int(round(y))
     x0, x1, y0, y1 = max(0, xi - R), min(w, xi + R + 1), max(0, yi - R), min(h, yi + R + 1)
     if x0 >= x1 or y0 >= y1:
         return np.nan
-    win = img[y0:y1, x0:x1]
     yy, xx = np.ogrid[y0:y1, x0:x1]
-    d2 = (xx - x) ** 2 + (yy - y) ** 2
-    inner = win[d2 <= r * r]
-    ring = win[(d2 >= (1.6 * r) ** 2) & (d2 <= (2.6 * r) ** 2)]
-    if inner.size == 0 or ring.size == 0:
-        return np.nan
-    return float(inner.mean() - np.median(ring))
+    v = img[y0:y1, x0:x1][(xx - x) ** 2 + (yy - y) ** 2 <= r * r]
+    return float(v.mean()) if v.size else np.nan
 
 
 def object_filter(mask: np.ndarray, min_px: float):
@@ -434,14 +500,25 @@ def track_job(job: dict) -> dict:
     phase = {f: p.get("phase") for f, p in job["paths"].items() if p.get("phase")}
     follow = PhaseFollower(phase, sh, nucleus_px, min(s["search_radius_px"], 1.5 * nucleus_px)) \
         if has_cells and phase and s.get("follow_phase", True) else None
+    cover = NucleusCover(masks, sh, nucleus_px)
     tr = track_movie(cat["frame"].astype(np.int64), np.stack([xr, yr], axis=1) if xr.size else np.zeros((0, 2)),
                      cat["red"], cat["green"], cat["area"], s["search_radius_px"], s["max_gap_frames"],
                      s["daughter_radius_px"], nucleus_px, s.get("min_cycle_frames", 4),
                      colourless_frames=s.get("colourless_frames", 0) if has_cells else 0,
                      present=present if has_cells else None, last_frame=frames[-1], follow=follow)
 
-    # measure the filled-in colourless positions (local background, like the top-hat)
-    virt = tr["virtual"]
+    # a colourless cell cannot be where a nucleus was detected, and one spot holds one cell. Positions
+    # that fail are dropped, not the stretch: a cell often passes a neighbour and carries on (on the
+    # synthetic data, stopping there lost a quarter of the real colourless cells and caught nothing more)
+    virt = [v for v in tr["virtual"] if not cover(int(v[1]), v[2], v[3])]
+    if virt:
+        tids = np.asarray(tr["track_id"])
+        fr_all = cat["frame"].astype(np.int64)
+        real_frames = {sid: fr_all[tids == sid] for sid in {v[0] for v in virt}}
+        virt = _one_per_spot(virt, real_frames, nucleus_px)
+
+    # measure them like nuclei: mean of the background-subtracted images in a nucleus-sized disc
+    bg_r = s.get("bg_radius_px", nucleus_px)
     vrows = {k: [] for k in DET_KEYS}
     vtid, vxr, vyr = [], [], []
     if virt:
@@ -452,8 +529,8 @@ def track_job(job: dict) -> dict:
         margin = s["edge_margin_px"]
         for f, pts in sorted(by_f.items()):
             paths = job["paths"].get(f, {})
-            red = io.read_channel(paths.get("red"))
-            green = io.read_channel(paths.get("green"))
+            red = seg.bg_subtract(io.read_channel(paths.get("red")), bg_r)
+            green = seg.bg_subtract(io.read_channel(paths.get("green")), bg_r)
             ys, xs = sh.get(f, (0.0, 0.0))
             for sid, x, y in pts:
                 xi, yi = x + xs, y + ys
@@ -462,8 +539,8 @@ def track_job(job: dict) -> dict:
                 vrows["x"].append(xi)
                 vrows["y"].append(yi)
                 vrows["area"].append(np.nan)
-                rv = _local_signal(red, xi, yi, nucleus_px / 2) if red is not None else np.nan
-                gv = _local_signal(green, xi, yi, nucleus_px / 2) if green is not None else np.nan
+                rv = _disc_mean(red, xi, yi, nucleus_px / 2)
+                gv = _disc_mean(green, xi, yi, nucleus_px / 2)
                 vrows["red"].append(rv)
                 vrows["green"].append(gv)
                 vrows["red_med"].append(rv)

@@ -89,7 +89,9 @@ def parts(exp, well: str, field: int, frame: int, layers: set, numbers: bool = F
             # half resolution: crop in half pixels, keep the sub-pixel offset
             out["conf"], out["debris"] = kept, debris
     if "cl" in layers and sub is not None and "interp" in sub:
-        cl = sub[sub["interp"].values.astype(bool)]
+        from .analysis import colourless_rows
+
+        cl = sub[colourless_rows(sub)]
         gone = exp.removed_rows(cl)
         for x, y, trk, rm in zip(cl["x"].values, cl["y"].values, cl["track"].values, gone):
             if not rm and x0 <= x < x1 and y0 <= y < y1:

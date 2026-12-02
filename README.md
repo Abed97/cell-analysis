@@ -325,10 +325,17 @@ The app says when the images are 8-bit, and warns only when one picture mixes se
   (just after division, early G1) are followed on phase contrast for up to a set time and shown
   as "Colourless", so tracks are not broken there. From where its colour ends (or back from where
   it starts), each cell is followed image by image by its look in phase contrast (the patch around
-  it, matched within the distance a cell moves), and stops when phase contrast no longer shows a
-  cell there, a coloured nucleus is in its place, or it reaches the edge of the image. On the
-  synthetic data this put 63% of colourless positions on a truly colourless cell, against 55% when
-  the position stayed where the colour was last seen, with as many colourless cells found.
+  it, matched within the distance a cell moves); two images in a row without a good match, or no
+  cell in phase contrast, end the stretch, as does the edge of the image. Every filled-in position
+  is then checked: it is dropped where a detected nucleus covers more than a fifth of it (a
+  colourless cell cannot be where a green or red nucleus is), and where two fall on one spot only
+  the one whose track was coloured most recently is kept. Filled-in positions are measured like
+  nuclei (mean of the background-subtracted images in a nucleus-sized disc), and only those the
+  gates read as Dim are shown and counted as colourless. On synthetic data: with no colourless phase
+  at all (as in PIP-FUCCI), 0 dashed circles (87 with the first method); with colourless stretches,
+  74% of circles on a truly colourless cell (55% with the first method). Results tracked with an
+  earlier method show *Better colourless-cell recognition* with **Update tracking**, which keeps
+  segmentation, gates, plate map and removals.
 - **Phase calls**: raw calls, then smoothing per track that enforces G1 → S → G2/M, so cells
   don't flicker between phases. Raw calls come from **clusters** (machine learning, the default
   for new experiments) or the two gate **lines**. Clusters: a Gaussian mixture model (MAP-EM, in
