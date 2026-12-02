@@ -53,8 +53,15 @@ def test_outputs(exp):
     d = analysis.track_detail(exp, key)
     assert d["frames"] and d["durations"]["segments"]
     dur = analysis.durations_by_condition(exp)
-    slow, fast = dur["conditions"]
-    assert slow["median"]["G1"] > fast["median"]["G1"]  # slow cycling has the longer G1
+    assert [c["name"] for c in dur["conditions"]] == ["Slow cycling", "Fast cycling"]
+    # slow cycling has the longer G1. Kaplan-Meier, as on the Figures page: in a 24 h movie most slow
+    # G1s run past the end, so the median of the ~17 complete ones swings by hours with one cell more
+    from pipfucci import survival
+
+    km = survival.km_figure([exp], "G1")["phases"][0]
+    med = {c["name"]: c["median"] for c in km["conditions"]}
+    assert med["Slow cycling"] is None or med["Slow cycling"] > med["Fast cycling"]
+    assert km["test"]["p"] < 0.01
 
 
 def test_gate_change_reclassifies(exp):
