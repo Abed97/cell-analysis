@@ -291,10 +291,16 @@ figures, and a JSON record of every setting and software version, into
 
 ### Expected export format
 
-Raw single-channel TIFFs (16-bit, unscaled), one per channel per timepoint per well and field,
-named the Incucyte way: `Prefix_B2_1_02d04h30m.tif` or `Prefix_B2_1_2026y11m19d_14h30m.tif`.
+Single-channel TIFF or PNG images, one per channel per timepoint per well and field, named the
+Incucyte way: `Prefix_B2_1_02d04h30m.tif` (or `.png`) or `Prefix_B2_1_2026y11m19d_14h30m.tif`.
 The channel can be in a folder name (`Phase/`, `Green/`, `Red/`) or in the prefix; the app
 groups the files and lets you confirm which group is which channel.
+
+Raw 16-bit TIFFs (unscaled) are best. PNGs work too: 16-bit PNGs are read exactly, and 8-bit
+display PNGs (phase in grey, each fluorescence channel tinted in its colour) are read as one
+channel each, from the brightest of red, green and blue, so a green image keeps its full range.
+The app says when the images are 8-bit, and warns only when one picture mixes several channels
+(a merged export). If the same image is there as both TIFF and PNG, the TIFF is used.
 
 ## How the analysis works
 

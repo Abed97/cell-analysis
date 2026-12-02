@@ -46,6 +46,16 @@ def selftest() -> int:
         probe = next(Path(d).rglob("*.tif"))
         assert tifffile.TiffFile(probe).pages[0].compression == 5, "demo images are not LZW"
         tifffile.imread(probe)  # decoded by imagecodecs, not the Pillow fallback
+        # PNG exports: 16-bit colour PNGs need imagecodecs' PNG decoder (Pillow cuts them to 8 bits)
+        import imagecodecs
+        import numpy as _np
+
+        from . import io_incucyte
+
+        rgb16 = (_np.arange(24 * 3, dtype=_np.uint16).reshape(4, 6, 3) * 900)
+        (Path(d) / "probe.png").write_bytes(imagecodecs.png_encode(rgb16))
+        assert _np.array_equal(io_incucyte._read_png(str(Path(d) / "probe.png")), rgb16), "PNG decoder not bundled"
+        (Path(d) / "probe.png").unlink()
         exp = Experiment(d)
         exp.run(workers=2)
         assert exp.has_results and len(exp.tracks) > 0, "no tracks"

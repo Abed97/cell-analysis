@@ -1,7 +1,8 @@
 """Find and parse Incucyte image exports.
 
-Incucyte exports one TIFF per channel per timepoint per well and field, named like
-``Prefix_B2_1_02d04h30m.tif`` or ``Prefix_B2_1_2026y11m19d_14h30m.tif``. The channel is
+Incucyte exports one image per channel per timepoint per well and field, named like
+``Prefix_B2_1_02d04h30m.tif`` or ``Prefix_B2_1_2026y11m19d_14h30m.tif``; TIFF (raw, 16-bit)
+or PNG (often the 8-bit display image, sometimes tinted in the channel's colour). The channel is
 usually in a folder name or in the prefix ("Phase", "Green", "Red"). Files are grouped by
 everything that is not well/field/time, and each group is mapped to a channel.
 """
@@ -32,6 +33,8 @@ CHANNEL_WORDS = {
 }
 
 TIFF_EXT = {".tif", ".tiff"}
+PNG_EXT = {".png"}
+IMAGE_EXT = TIFF_EXT | PNG_EXT
 
 
 @dataclass
@@ -88,10 +91,14 @@ def scan_folder(folder: str | Path, max_files: int = 400000) -> dict:
     absolute_times = []
     unparsed = []
     n = 0
-    for p in sorted(folder.rglob("*")):
-        if RESULTS_DIRNAME in p.parts:
-            continue
-        if p.suffix.lower() not in TIFF_EXT or p.name.startswith("._"):
+    paths = [p for p in sorted(folder.rglob("*"))
+             if RESULTS_DIRNAME not in p.parts and p.suffix.lower() in IMAGE_EXT and not p.name.startswith("._")]
+    # the same image exported twice (TIFF and PNG next to each other): read the TIFF, which is raw
+    tiffs = {(p.parent, p.stem.lower()) for p in paths if p.suffix.lower() in TIFF_EXT}
+    twins = 0
+    for p in paths:
+        if p.suffix.lower() in PNG_EXT and (p.parent, p.stem.lower()) in tiffs:
+            twins += 1
             continue
         n += 1
         if n > max_files:
@@ -113,10 +120,10 @@ def scan_folder(folder: str | Path, max_files: int = 400000) -> dict:
             if a is not None:
                 r.minutes = (a - t0).total_seconds() / 60.0
 
-    return build_index(folder, records, unparsed)
+    return build_index(folder, records, unparsed, twins)
 
 
-def build_index(folder: Path, records: list[ImageRecord], unparsed: list[str]) -> dict:
+def build_index(folder: Path, records: list[ImageRecord], unparsed: list[str], twins: int = 0) -> dict:
     groups = defaultdict(int)
     for r in records:
         groups[r.group] += 1
@@ -134,20 +141,36 @@ def build_index(folder: Path, records: list[ImageRecord], unparsed: list[str]) -
     image_info = {}
     issues = []
     if records:
-        image_info = probe_image(records[0].path)
-        if image_info.get("rgb"):
+        # one image per channel group: a PNG export can be grey for phase and tinted for the colours
+        first = {}
+        for r in records:
+            first.setdefault(r.group, r.path)
+        probes = [probe_image(p) for p in first.values()]
+        image_info = dict(next((q for q in probes if "error" not in q), probes[0]))
+        kinds = {q.get("colour") for q in probes if q.get("colour")}
+        image_info["rgb"] = any(q.get("rgb") for q in probes)  # merged colour (several colours in one image)
+        image_info["colour"] = "merged" if image_info["rgb"] else "tinted" if "tinted" in kinds else "grey" if kinds else None
+        image_info["formats"] = sorted({"PNG" if Path(r.path).suffix.lower() in PNG_EXT else "TIFF" for r in records})
+        if image_info["rgb"]:
             issues.append(
                 "These look like merged colour exports. Export raw single-channel images (Phase, Green, Red) "
                 "from the Incucyte instead; merged colour images lose intensity information."
             )
-        if image_info.get("dtype") == "uint8":
-            issues.append("Images are 8-bit. 16-bit, unscaled exports keep dim cells separable from background.")
+        if any(q.get("dtype") == "uint8" for q in probes):
+            if "PNG" in image_info["formats"]:
+                issues.append("These PNGs are 8-bit display images. The analysis works on them, but raw 16-bit TIFF "
+                              "exports keep dim cells separable from background and measure brightness more exactly.")
+            else:
+                issues.append("Images are 8-bit. 16-bit, unscaled exports keep dim cells separable from background.")
+    if twins:
+        issues.append(f"{twins} PNG files have a TIFF copy with the same name next to them; the TIFFs are used.")
     if unparsed:
         issues.append(
-            "Some TIFF files did not match the Incucyte naming pattern (Prefix_Well_Field_00d00h00m.tif) and were skipped."
+            "Some TIFF or PNG files did not match the Incucyte naming pattern (Prefix_Well_Field_00d00h00m.tif) "
+            "and were skipped."
         )
     if not records:
-        issues.append("No Incucyte TIFF images were found in this folder.")
+        issues.append("No Incucyte TIFF or PNG images were found in this folder.")
 
     return {
         "folder": str(folder),
@@ -166,19 +189,53 @@ def build_index(folder: Path, records: list[ImageRecord], unparsed: list[str]) -
 
 
 def probe_image(path: str) -> dict:
-    import tifffile
-
+    """Size, bit depth and colour of one image. colour: None (one channel), "grey" (stored as RGB but
+    grey), "tinted" (one channel shown in a colour, e.g. a green display export) or "merged" (several
+    channels mixed in one picture); rgb is True only for merged."""
     try:
-        with tifffile.TiffFile(path) as tf:
-            page = tf.pages[0]
-            shape = page.shape
-            dtype = str(page.dtype)
-            spp = getattr(page, "samplesperpixel", 1)
+        if Path(path).suffix.lower() in PNG_EXT:
+            img = patiently(lambda: _read_png(path))
+            shape, dtype = img.shape, str(img.dtype)
+            colour = img.ndim == 3 and shape[-1] in (3, 4)
+        else:
+            import tifffile
+
+            img = None
+            with tifffile.TiffFile(path) as tf:
+                page = tf.pages[0]
+                shape = page.shape
+                dtype = str(page.dtype)
+                spp = getattr(page, "samplesperpixel", 1)
+            colour = (len(shape) == 3 and shape[-1] in (3, 4)) or spp >= 3
+            if colour:
+                img = patiently(lambda: _read_tiff(path))
     except Exception as e:  # pragma: no cover
         return {"error": str(e)}
-    rgb = (len(shape) == 3 and shape[-1] in (3, 4)) or spp >= 3
     h, w = shape[:2]
-    return {"width": int(w), "height": int(h), "dtype": dtype, "rgb": bool(rgb)}
+    kind = colour_kind(img) if colour else None
+    return {"width": int(w), "height": int(h), "dtype": dtype, "rgb": kind == "merged", "colour": kind}
+
+
+def colour_kind(img) -> str:
+    """'grey', 'tinted' (every bright pixel the same hue: one channel in a colour) or 'merged'."""
+    a = np.asarray(img)
+    if a.ndim != 3 or a.shape[-1] < 3:
+        return "grey"
+    a = a[::2, ::2, :3].reshape(-1, 3).astype(np.float64)
+    if np.array_equal(a[:, 0], a[:, 1]) and np.array_equal(a[:, 1], a[:, 2]):
+        return "grey"
+    n = np.linalg.norm(a, axis=1)
+    top = np.percentile(n, 99.5)
+    bright = n > max(0.2 * top, 1e-9)
+    if bright.sum() < 50:
+        return "tinted"
+    u = a[bright] / n[bright, None]
+    m = np.median(u, axis=0)
+    m /= np.linalg.norm(m) or 1.0
+    same = (u @ m) > np.cos(np.radians(12))  # a scale bar or time stamp in white is a few pixels at most
+    if same.mean() < 0.9:
+        return "merged"
+    return "grey" if m @ (np.ones(3) / np.sqrt(3)) > 0.999 else "tinted"
 
 
 def default_channel_map(index: dict) -> dict:
@@ -233,6 +290,35 @@ class MovieFiles:
         return self.files[movie].get(frame, {}).get(channel)
 
 
+def _read_png(path: str) -> np.ndarray:
+    """imagecodecs first (keeps 16 bits per channel, which Pillow cuts to 8 for colour PNGs); Pillow as a
+    fallback decoder."""
+    try:
+        import imagecodecs
+
+        with open(path, "rb") as fh:
+            data = fh.read()
+        return np.asarray(imagecodecs.png_decode(data))
+    except OSError:
+        raise
+    except Exception as first:
+        try:
+            from PIL import Image
+
+            with Image.open(path) as im:
+                if im.mode == "P":
+                    im = im.convert("RGBA" if "transparency" in im.info else "RGB")
+                elif im.mode == "1":
+                    im = im.convert("L")
+                return np.asarray(im)
+        except Exception:
+            raise first from None
+
+
+def _read_image(path: str) -> np.ndarray:
+    return _read_png(path) if Path(path).suffix.lower() in PNG_EXT else _read_tiff(path)
+
+
 def _read_tiff(path: str) -> np.ndarray:
     """tifffile first (handles LZW etc. through imagecodecs); Pillow as a fallback decoder."""
     import tifffile
@@ -274,7 +360,7 @@ def read_channel(path: str | None) -> np.ndarray | None:
     if "#" in path:
         path, sub = path.rsplit("#", 1)
     try:
-        img = patiently(lambda: _read_tiff(path))
+        img = patiently(lambda: _read_image(path))
     except Exception as e:
         raise RuntimeError(f"Could not read image {Path(path).name}: {e}") from None
     if img.ndim == 3 and img.shape[-1] in (3, 4):
@@ -282,8 +368,14 @@ def read_channel(path: str | None) -> np.ndarray | None:
             img = img[..., 0]
         elif sub == "green":
             img = img[..., 1]
+        elif sub is None and path.lower().endswith(".png"):
+            # one channel shown in a colour (a green or red display export) or grey: the brightest of the
+            # three is the channel at full 8-bit range (an average would divide a green image by 3)
+            img = img[..., :3].max(axis=-1)
         else:
             img = img[..., :3].mean(axis=-1)
+    elif img.ndim == 3 and img.shape[-1] == 2 and img.shape[0] > 4:  # grey + transparency
+        img = img[..., 0]
     elif img.ndim == 3:
         img = img[0]
     return img.astype(np.float32, copy=False)

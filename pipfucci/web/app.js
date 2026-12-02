@@ -252,7 +252,7 @@ function renderWelcome() {
   main.innerHTML = `<div class="welcome">
     <div style="display:flex;flex-direction:column;gap:10px"><span class="eyebrow">PIP-FUCCI · Incucyte</span>
       <h1>Analyse a PIP-FUCCI time-lapse experiment</h1>
-      <p class="muted" style="font-size:15px">Open the folder you exported from the Incucyte: raw single-channel TIFFs for Phase, Green and Red. Results are saved next to the images, in a folder called “PIP-FUCCI results”.</p></div>
+      <p class="muted" style="font-size:15px">Open the folder you exported from the Incucyte: single-channel TIFF or PNG images for Phase, Green and Red (raw 16-bit TIFFs measure brightness best). Results are saved next to the images, in a folder called “PIP-FUCCI results”.</p></div>
     ${p.running ? `<div class="card">${progressHTML(p)}</div>` : `<div style="display:flex;gap:12px;flex-wrap:wrap">
       <button class="btn primary" id="btn-open">${ICON.folder} Open Incucyte folder…</button>
       <button class="btn" id="btn-demo">Try with demo data</button></div>`}
@@ -344,7 +344,8 @@ function dataCard(e) {
   const issues = (sm.issues || []).map((t) => `<div class="check">${ICON.warn}<span>${esc(t)}</span></div>`).join('');
   const img = sm.image || {};
   const okLines = [];
-  if (img.width) okLines.push(`${img.width} × ${img.height} px, ${esc(img.dtype)}${img.rgb ? ' colour' : ', single channel'}`);
+  const kind = { merged: ', merged colour', tinted: ', each channel in its own colour (read as one channel)' }[img.colour] || ', single channel';
+  if (img.width) okLines.push(`${(img.formats || ['TIFF']).join(' and ')}, ${img.width} × ${img.height} px, ${esc(img.dtype === 'uint8' ? '8-bit' : img.dtype === 'uint16' ? '16-bit' : img.dtype)}${kind}`);
   okLines.push('Well, field and timepoint read from file names');
   const opts = (sel) => ['phase', 'green', 'red', 'ignore'].concat(sel === 'rgb' ? ['rgb'] : [])
     .map((o) => `<option value="${o}" ${o === sel ? 'selected' : ''}>${{ phase: 'Phase contrast', green: 'Green (PIP-mVenus)', red: 'Red (mCherry-Geminin)', ignore: 'Ignore', rgb: 'Merged colour' }[o]}</option>`).join('');
