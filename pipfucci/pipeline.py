@@ -150,6 +150,74 @@ def segment_chunk(job: dict) -> dict:
             "focus": sharp, "ranges": ranges, "shape": list(shape) if shape else None, "seconds": time.time() - t0}
 
 
+class PhaseFollower:
+    """Follows colourless cells from one phase-contrast image to the next by their look: the patch
+    around the cell is matched (normalised cross-correlation) within the distance a cell can move.
+    A weak match leaves it where it was (the tracker then checks phase contrast still shows a cell);
+    a cell at the edge of the image is leaving the field.
+    Positions are registered (drift-corrected) coordinates, like the tracker's."""
+
+    MIN_SCORE = 0.5  # correlation needed to say it is the same cell
+
+    def __init__(self, phase_paths: dict, shifts: dict, nucleus_px: float, step_px: float):
+        self.paths, self.sh = phase_paths, shifts
+        self.h = max(4, int(round(0.8 * nucleus_px)))  # half size of the patch: the cell and a little around it
+        self.r = max(2, int(round(step_px)))  # how far it may move between two images
+        self.cache: dict = {}
+
+    def image(self, t):
+        if t not in self.cache:
+            p = self.paths.get(t)
+            try:
+                self.cache[t] = io.read_channel(p).astype(np.float32) if p else None
+            except Exception:  # noqa: BLE001 - an unreadable image just means: keep the cell where it was
+                self.cache[t] = None
+            while len(self.cache) > 4:
+                self.cache.pop(next(iter(self.cache)))
+        return self.cache[t]
+
+    def __call__(self, t0, t1, pts):
+        """New position for each point; the old one again when the match is weak (counted as a miss by
+        the caller only if phase contrast shows no cell there either); None when it leaves the field."""
+        a, b = self.image(t0), self.image(t1)
+        if a is None or b is None:
+            return list(pts)
+        from skimage.feature import match_template
+
+        h, r = self.h, self.r
+        H, W = a.shape
+        y0s, x0s = self.sh.get(t0, (0.0, 0.0))
+        y1s, x1s = self.sh.get(t1, (0.0, 0.0))
+        edge = 0.5 * h
+        out = []
+        for x, y in pts:
+            X0, Y0 = int(round(x + x0s)), int(round(y + y0s))
+            X1, Y1 = int(round(x + x1s)), int(round(y + y1s))
+            if not (edge <= X1 < W - edge and edge <= Y1 < H - edge):
+                out.append(None)  # at the edge of the image: leaving the field
+                continue
+            tpl = _patch(a, Y0, X0, h)
+            if tpl.std() < 1e-6 * (abs(tpl.mean()) + 1):
+                out.append((x, y))  # flat: nothing to follow, stay
+                continue
+            cc = match_template(_patch(b, Y1, X1, h + r), tpl)
+            iy, ix = np.unravel_index(int(np.argmax(cc)), cc.shape)
+            out.append((x + ix - r, y + iy - r) if cc[iy, ix] >= self.MIN_SCORE else (x, y))
+        return out
+
+
+def _patch(img: np.ndarray, y: int, x: int, h: int) -> np.ndarray:
+    """img[y-h:y+h+1, x-h:x+h+1], mirrored where it runs off the image."""
+    H, W = img.shape
+    if h <= y < H - h and h <= x < W - h:
+        return img[y - h:y + h + 1, x - h:x + h + 1]
+    ys = np.clip(np.abs(np.arange(y - h, y + h + 1)), 0, None)
+    xs = np.clip(np.abs(np.arange(x - h, x + h + 1)), 0, None)
+    ys = np.where(ys >= H, 2 * (H - 1) - ys, ys).clip(0, H - 1)
+    xs = np.where(xs >= W, 2 * (W - 1) - xs, xs).clip(0, W - 1)
+    return img[np.ix_(ys, xs)]
+
+
 def _local_signal(img: np.ndarray, x: float, y: float, r: float) -> float:
     """Mean in a disk minus the median of a surrounding ring (local background)."""
     h, w = img.shape
@@ -363,11 +431,14 @@ def track_job(job: dict) -> dict:
         return False
 
     has_cells = any(k.startswith("c") for k in masks.files)
+    phase = {f: p.get("phase") for f, p in job["paths"].items() if p.get("phase")}
+    follow = PhaseFollower(phase, sh, nucleus_px, min(s["search_radius_px"], 1.5 * nucleus_px)) \
+        if has_cells and phase and s.get("follow_phase", True) else None
     tr = track_movie(cat["frame"].astype(np.int64), np.stack([xr, yr], axis=1) if xr.size else np.zeros((0, 2)),
                      cat["red"], cat["green"], cat["area"], s["search_radius_px"], s["max_gap_frames"],
                      s["daughter_radius_px"], nucleus_px, s.get("min_cycle_frames", 4),
                      colourless_frames=s.get("colourless_frames", 0) if has_cells else 0,
-                     present=present if has_cells else None, last_frame=frames[-1])
+                     present=present if has_cells else None, last_frame=frames[-1], follow=follow)
 
     # measure the filled-in colourless positions (local background, like the top-hat)
     virt = tr["virtual"]

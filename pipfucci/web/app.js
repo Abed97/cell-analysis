@@ -11,7 +11,7 @@ const COLORS = ['#7AB0FF', '#F59E5B', '#C59BFF', '#5FD4C4', '#F27FB2', '#B8C46A'
 
 const S = {
   st: null, view: 'experiment', polling: false, activeCond: null,
-  v: { well: null, field: null, frame: 0, layers: new Set(['phase', 'red', 'green', 'bgsub', 'masks']), ids: false, playing: false, sel: null,
+  v: { well: null, field: null, frame: 0, layers: new Set(['phase', 'red', 'green', 'bgsub', 'masks', 'cl']), ids: false, playing: false, sel: null,
        scatter: null, gg: null, gr: null, timer: null, cells: null, ver: 0, fps: 6, ow: (() => { try { return +localStorage.getItem('mitosight.ow') || 2; } catch (e) { return 2; } })() },
   fig: { data: null, ctx: null, colStyle: 'lines', every: null, log: true, mag: {}, axOpen: {} },
   pop: { metric: 'count_norm', scond: null, data: null, hidden: new Set(), colStyle: 'lines', dist: null },
@@ -542,8 +542,8 @@ function renderViewer() {
   const tlabW = `max(${tChars + 1}ch * 14 / 12, ${fChars + 1}ch)`;
   const opts = movies.map((m) => `<option value="${m.well}|${m.field}" ${m.well === S.v.well && m.field === S.v.field ? 'selected' : ''}>${movieLabel(m)}</option>`).join('');
   const layerDefs = [['phase', 'Phase contrast', '#8A929B'], ['green', 'PIP-mVenus', '#3FBF6A'], ['red', 'mCherry-Geminin', '#E5486E'],
-    ['bgsub', 'Remove background', '#9CC2FF'], ['masks', 'Nucleus outlines', '#E7E9EC'], ['ids', 'Cell numbers', '#F2C94C'], ['confluence', 'Confluence area', '#5AB8FF']];
-  const layers = layerDefs.map(([k, n, c]) => `<label class="chip" title="${k === 'bgsub' ? 'Show red and green with the autofluorescent background subtracted, as the analysis sees them' : k === 'confluence' ? 'Area counted as covered by cells (from phase contrast, all cells whatever their colour)' : ''}"><input type="checkbox" data-layer="${k}" ${(k === 'ids' ? S.v.ids : S.v.layers.has(k)) ? 'checked' : ''}><span class="dot" style="background:${c};border-radius:3px"></span>${n}</label>`).join('');
+    ['bgsub', 'Remove background', '#9CC2FF'], ['masks', 'Nucleus outlines', '#E7E9EC'], ['cl', 'Colourless cells', '#B4BAC2'], ['ids', 'Cell numbers', '#F2C94C'], ['confluence', 'Confluence area', '#5AB8FF']];
+  const layers = layerDefs.map(([k, n, c]) => `<label class="chip" title="${k === 'bgsub' ? 'Show red and green with the autofluorescent background subtracted, as the analysis sees them' : k === 'confluence' ? 'Area counted as covered by cells (from phase contrast, all cells whatever their colour)' : k === 'cl' ? 'Dashed grey circles: cells that had a green or red nucleus earlier, lost both colours, and are still followed on phase contrast (up to ' + num(s.colourless_h) + ' h). Not counted in Nuclei here or the phase gates.' : ''}"><input type="checkbox" data-layer="${k}" ${(k === 'ids' ? S.v.ids : S.v.layers.has(k)) ? 'checked' : ''}><span class="dot" style="background:${c};border-radius:3px"></span>${n}</label>`).join('');
   main.innerHTML = header(2, 'Segment &amp; gate', `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
       <span class="mono small" style="padding:6px 10px;border-radius:6px;background:var(--panel2);color:var(--text2)">${num(s.interval_min)} min · ${num(s.pixel_um, 3)} µm/px</span>
       <select class="input" id="movie" aria-label="Well and field">${opts}</select></div>`)
@@ -604,7 +604,7 @@ function renderViewer() {
         <section class="card tight" aria-labelledby="det-h">
           <h2 id="det-h">Detection</h2>
           <div class="stats"><div class="stat"><span class="small muted">Nuclei here</span><span class="v" id="st-det">–</span></div>
-            <div class="stat" title="Cells with neither reporter on, followed on phase contrast"><span class="small muted">Colourless</span><span class="v" id="st-cl">–</span></div>
+            <button type="button" class="stat stat-btn" id="st-cl-btn" title="Cells that had a green or red nucleus earlier and lost both colours; phase contrast still shows a cell there, so they are followed (up to ${num(s.colourless_h)} h). Not counted in Nuclei here or the phase gates. Click to show them as dashed grey circles."><span class="small muted">Colourless</span><span class="v" id="st-cl">–</span></button>
             <div class="stat" title="Area covered by all cells, from phase contrast"><span class="small muted">Confluence</span><span class="v" id="st-conf">–</span></div>
             <div class="stat" title="Separate objects in the confluence mask (touching cells form one colony)"><span class="small muted">Colonies</span><span class="v" id="st-col">–</span></div>
             <div class="stat"><span class="small muted">Mean colony area</span><span class="v" id="st-cola" style="font-size:18px">–</span></div>
@@ -621,7 +621,7 @@ function renderViewer() {
           </div>
           <div class="setrow"><div class="lbl"><label for="v-minobj">Smallest object counted</label><span>Smaller specks in the confluence mask are debris: drawn with an <span style="color:#FF8C26">orange outline</span> and left out of confluence and colonies.</span></div>
             <div class="unit-input" style="flex:0 0 140px"><input id="v-minobj" type="number" min="0" step="10" value="${esc(s.min_object_um2)}"><span>µm²</span></div></div>
-          <p class="small muted">Confluence is the area covered by every cell in phase contrast, coloured or not; turn on “Confluence area” to see it. Colourless cells (neither reporter on, mostly right after division) are followed on phase contrast and drawn as dashed circles under “Cell numbers”.</p>
+          <p class="small muted">Confluence is the area covered by every cell in phase contrast, coloured or not; turn on “Confluence area” to see it. <strong>Nuclei here</strong> counts green or red nuclei. <strong>Colourless</strong> are cells whose nucleus was green or red earlier and has gone dark (just after division, or losing the reporter); phase contrast still shows a cell where it was last seen, so it is followed for up to ${num(s.colourless_h)} h. They are drawn as dashed grey circles (“Colourless cells”) and left out of Nuclei here and the phase gates. Cells that never had a coloured nucleus are only in confluence.</p>
           <div><div class="kv"><span class="muted">Method</span><span>${s.method === 'cellpose' ? 'Cellpose' : 'Built-in'} on red + green</span></div>
           <div class="kv"><span class="muted">Background</span><span class="mono">top-hat, ${num(e.derived.bg_radius_um)} µm</span></div>
           <div class="kv"><span class="muted">Diameter</span><span class="mono">${num(e.derived.nucleus_px)} px (${num(s.nucleus_um)} µm)</span></div>
@@ -644,9 +644,15 @@ function renderViewer() {
   $$('input[data-layer]').forEach((c) => c.onchange = () => {
     const k = c.dataset.layer;
     if (k === 'ids') { S.v.ids = c.checked; drawIds(); if (c.checked) loadCells(); return; }
+    if (k === 'cl') { if (c.checked) S.v.layers.add(k); else S.v.layers.delete(k); drawIds(); if (c.checked) loadCells(); return; }
     if (c.checked) S.v.layers.add(k); else S.v.layers.delete(k);
     loadFrame();
   });
+  $('#st-cl-btn').onclick = () => {  // show where the colourless cells are, and make them blink for a moment
+    S.v.layers.add('cl'); const cb = $('input[data-layer=cl]'); if (cb) cb.checked = true;
+    const svg = $('#ids'); if (svg) { svg.classList.remove('cl-flash'); void svg.offsetWidth; svg.classList.add('cl-flash'); }
+    loadCells();
+  };
   $('#ow').onchange = (ev) => { S.v.ow = +ev.target.value; try { localStorage.setItem('mitosight.ow', String(S.v.ow)); } catch (e) { /* private window */ } prefetched.clear(); loadFrame(); };
   const scrub = $('#scrub');
   scrub.oninput = () => goFrame(parseInt(scrub.value, 10));
@@ -899,7 +905,7 @@ function advance() {
 
 function frameUrl(f) {
   const e = S.st.experiment;
-  const layers = Array.from(S.v.layers).sort().join(',');
+  const layers = Array.from(S.v.layers).filter((k) => k !== 'cl').sort().join(',');  // circles are drawn on top, not in the picture
   return `/api/frame?well=${S.v.well}&field=${S.v.field}&frame=${f}&layers=${layers}&ow=${S.v.ow}&sel=${encodeURIComponent(S.v.sel || '')}&v=${encodeURIComponent((e.run || '') + '-' + (e.settings.gate_green || 'a') + '-' + (e.settings.gate_red || 'a') + '-' + S.v.ver)}`;
 }
 
@@ -931,7 +937,7 @@ function loadFrame() {
   prefetch(f + 1);
   if (S.v.playing) prefetch(f + 2); else prefetch(f - 1);
   updateUseRes();
-  if (S.v.ids || S.v.sel || S.v.spot || movieRemovals().length || debrisShown()) loadCells(); else { S.v.cells = null; S.v.patches = []; drawIds(); }
+  if (S.v.ids || S.v.sel || S.v.spot || S.v.layers.has('cl') || movieRemovals().length || debrisShown()) loadCells(); else { S.v.cells = null; S.v.patches = []; drawIds(); }
   updateRemovedList();
   if (!S.v.playing) {
     api(`stats?well=${S.v.well}&field=${S.v.field}&frame=${f}`).then((st) => {
@@ -976,12 +982,27 @@ function drawIds() {
   if (S.v.spot && S.v.spot.frame === S.v.frame) out += `<circle cx="${S.v.spot.x}" cy="${S.v.spot.y}" r="${(npx * 0.5).toFixed(1)}" fill="none" stroke="#FFFFFF" stroke-width="${rw}"/>`;
   for (const c of S.v.cells) {
     const sel = c.key === S.v.sel;
-    if (!S.v.ids && !sel) continue;
     const col = sel ? '#FFFFFF' : c.excluded ? '#6B7480' : PH_TXT[c.call] || '#FFFFFF';
-    if (c.interp) out += `<circle cx="${c.x}" cy="${c.y}" r="${(npx * 0.55).toFixed(1)}" fill="none" stroke="${sel ? '#fff' : '#B4BAC2'}" stroke-width="${sel ? 3 : 2}" stroke-dasharray="5 4"/>`;
+    if (c.interp && !c.removed && (S.v.layers.has('cl') || sel)) out += clCircle(c, npx, k, sel);
+    if (!S.v.ids && !sel) continue;
     if (S.v.ids || sel) out += `<text x="${c.x}" y="${(c.y - npx * 0.62).toFixed(1)}" text-anchor="middle" font-size="${(sel ? fs * 1.25 : fs).toFixed(1)}" fill="${col}" stroke-width="${(fs / 4).toFixed(1)}">${c.id}</text>`;
   }
   svg.innerHTML = out;
+}
+
+// Plain words for one colourless cell: how long it has been without colour, what it was before.
+function clWords(c) {
+  const was = c.cl_was != null ? ` (it was ${PH_LABEL[c.cl_was]})` : '';
+  const since = c.cl_since_h != null ? `lost its colour ${num(c.cl_since_h)} h ago${was}` : 'has no colour yet';
+  const until = c.cl_until_h != null ? `, coloured again ${num(c.cl_until_h)} h later` : '';
+  return `${since}${until}`;
+}
+
+function clCircle(c, npx, k, sel) {
+  const r = (npx * 0.55).toFixed(1), w = Math.max(2, 2 * k), d = `${(5 * k).toFixed(1)} ${(4 * k).toFixed(1)}`;
+  const tip = `<title>Colourless cell ${c.id}: ${clWords(c)}. Followed on phase contrast; not in Nuclei here or the phase gates. Click to see it.</title>`;
+  return `<g class="cl-mark">${tip}<circle cx="${c.x}" cy="${c.y}" r="${r}" fill="none" stroke="#000" stroke-opacity=".7" stroke-width="${(w + 2 * k).toFixed(1)}" stroke-dasharray="${d}"/>`
+    + `<circle cx="${c.x}" cy="${c.y}" r="${r}" fill="none" stroke="${sel ? '#fff' : '#D2D6DC'}" stroke-width="${(sel ? w * 1.5 : w).toFixed(1)}" stroke-dasharray="${d}"/></g>`;
 }
 
 async function pickCell(ev) {
@@ -1003,7 +1024,7 @@ async function pickCell(ev) {
   selInfo();
 }
 
-const EXP_LAYER_NAMES = { phase: 'phase contrast', red: 'mCherry-Geminin', green: 'PIP-mVenus', bgsub: 'background removed', masks: 'nucleus outlines', confluence: 'confluence area' };
+const EXP_LAYER_NAMES = { phase: 'phase contrast', red: 'mCherry-Geminin', green: 'PIP-mVenus', bgsub: 'background removed', masks: 'nucleus outlines', cl: 'colourless cells', confluence: 'confluence area' };
 
 function renderExportPanel() {
   const box = $('#exp-panel');
@@ -1017,7 +1038,7 @@ function renderExportPanel() {
   const cw = o.area === 'cell' && S.v.sel ? Math.round(o.crop / e.settings.pixel_um) : shape[1];
   const chh = o.area === 'cell' && S.v.sel ? cw : shape[0];
   const cm = (cw * sc / 300 * 2.54).toFixed(1);
-  const shown = ['phase', 'green', 'red', 'bgsub', 'masks', 'confluence'].filter((k) => S.v.layers.has(k)).map((k) => EXP_LAYER_NAMES[k]);
+  const shown = ['phase', 'green', 'red', 'bgsub', 'masks', 'cl', 'confluence'].filter((k) => S.v.layers.has(k)).map((k) => EXP_LAYER_NAMES[k]);
   if (S.v.ids) shown.push('cell numbers');
   const seg = (name, items) => `<div class="seg" role="group" aria-label="${name}">${items.map(([v, label, title]) => `<button type="button" data-exo="${name}" data-v="${v}" aria-pressed="${String(o[name]) === String(v)}" ${title ? `title="${title}"` : ''}>${label}</button>`).join('')}</div>`;
   box.innerHTML = `<div class="exp-grid">
@@ -1143,7 +1164,7 @@ function selInfo() {
   const c = (S.v.cells || []).find((x) => x.key === S.v.sel);
   const [w, f, id] = S.v.sel.split('-');
   const now = c ? (c.removed ? `<span style="color:#FF9A3C">removed by hand (${c.removed === 'track' ? 'every image' : 'this image'})</span>`
-    : `<span style="color:${PH_TXT[c.call]}">${PH_LABEL[c.call]}${c.interp ? ' (no nucleus signal; position from phase contrast)' : ''}</span>`) : '<span class="muted">not in this frame</span>';
+    : `<span style="color:${c.interp ? '#C9CED4' : PH_TXT[c.call]}">${c.interp ? `Colourless: no green or red nucleus here. It ${clWords(c)}; phase contrast still shows a cell where it was last seen, so it is followed (not counted in Nuclei here or the gates). If nothing is there, Remove in every image.` : PH_LABEL[c.call]}</span>`) : '<span class="muted">not in this frame</span>';
   const sug = c && c.debris != null ? `<span style="color:#F472D0">suggested as debris (${Math.round(c.debris * 100)}% sure)</span>` : '';
   const rm = !c ? '' : c.removed
     ? `<button class="btn sm" id="sel-back">Count it again</button>`

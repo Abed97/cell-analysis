@@ -717,3 +717,55 @@ def test_cluster_settings_and_fallback():
     assert m is not None and (ph.gmm_calls(m, r, g) == truth).mean() > 0.97
     rings = ph.gmm_ellipses(m)
     assert len(rings) == 4 and all(len(x) == 48 for x in rings)
+
+
+def test_phase_follower_follows_a_moving_cell():
+    """A textured cell moving 3 px per image is followed; near the edge it is leaving the field."""
+    from pipfucci.pipeline import PhaseFollower
+
+    rng = np.random.default_rng(5)
+    yy, xx = np.mgrid[:200, :240]
+    tex = rng.normal(0, 1, (41, 41))
+    imgs = {}
+    for t in range(6):
+        im = rng.normal(100, 0.5, (200, 240))
+        cy, cx = 100, 60 + 3 * t
+        im[cy - 20:cy + 21, cx - 20:cx + 21] += 8 * tex * (np.hypot(*np.mgrid[-20:21, -20:21]) < 18)
+        imgs[t] = im.astype(np.float32)
+    f = PhaseFollower({}, {}, nucleus_px=20, step_px=10)
+    f.image = lambda t: imgs.get(t)
+    x, y = 60.0, 100.0
+    for t in range(1, 6):
+        (x, y), = f(t - 1, t, [(x, y)])
+    assert abs(x - 75) <= 1 and abs(y - 100) <= 1
+    assert f(0, 1, [(3.0, 100.0)]) == [None]  # at the edge
+
+
+def test_colourless_cells_are_followed_and_explained(exp):
+    c = exp.cells
+    assert c["interp"].any()
+    row = c[c["interp"]].iloc[0]
+    cells = analysis.frame_cells(exp, row["well"], int(row["field"]), int(row["frame"]))["cells"]
+    cl = [x for x in cells if x["interp"]]
+    assert cl and all(("cl_since_h" in x) or ("cl_until_h" in x) for x in cl)
+    assert all(x["cl_since_h"] > 0 for x in cl if "cl_since_h" in x)
+    st = analysis.detection_stats(exp, row["well"], int(row["field"]), int(row["frame"]))
+    assert st["colourless"] == len([x for x in cl if not x["removed"]])
+
+
+def test_exported_image_draws_colourless_cells(exp):
+    from pipfucci import annotate
+
+    c = exp.cells
+    row = c[c["interp"]].iloc[0]
+    w, f, fr = row["well"], int(row["field"]), int(row["frame"])
+    p = annotate.parts(exp, w, f, fr, {"phase", "cl"})
+    assert len(p["colourless"]) == int(((c["well"] == w) & (c["field"] == f) & (c["frame"] == fr) & c["interp"]).sum())
+    assert not annotate.parts(exp, w, f, fr, {"phase"})["colourless"]
+    svg = annotate.svg(p, exp.settings.pixel_um, {"nucleus_px": exp.derived_numbers()["nucleus_px"]})
+    assert 'id="colourless-cells"' in svg
+    im = np.asarray(annotate.raster(p, 2, exp.settings.pixel_um, {"nucleus_px": exp.derived_numbers()["nucleus_px"]}))
+    x, y, _ = p["colourless"][0]
+    r = 0.55 * exp.derived_numbers()["nucleus_px"] * 2
+    ring = im[int(y * 2 - r) - 2:int(y * 2 - r) + 3, int(x * 2) - 6:int(x * 2) + 7]
+    assert (ring == annotate.CL_RGB).all(axis=-1).any() or (ring == 0).all(axis=-1).any()

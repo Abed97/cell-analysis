@@ -82,10 +82,13 @@ def link_frames(p0: np.ndarray, p1: np.ndarray, radius: float, f0: np.ndarray | 
     return links
 
 
+OCCUPIED_R = 0.6  # a coloured nucleus this close (in nucleus diameters) ends a colourless stretch
+
+
 def track_movie(frames: np.ndarray, xy: np.ndarray, red: np.ndarray, green: np.ndarray,
                 area: np.ndarray, radius: float, max_gap: int, daughter_radius: float,
                 nucleus_px: float, min_cycle_frames: int = 4, colourless_frames: int = 0,
-                present=None, last_frame: int | None = None) -> dict:
+                present=None, last_frame: int | None = None, follow=None) -> dict:
     """Return per-detection track ids, parent ids per track, per-track flags, and filled-in
     (colourless) positions.
 
@@ -93,6 +96,8 @@ def track_movie(frames: np.ndarray, xy: np.ndarray, red: np.ndarray, green: np.n
     red/green: per-detection intensities (any scale; normalised inside per movie).
     colourless_frames: how long a cell may go without colour and still be followed.
     present(frame, x_reg, y_reg) -> bool: phase contrast shows a cell there (or None).
+    follow(frame_from, frame_to, [(x_reg, y_reg), ...]) -> [(x_reg, y_reg) or None, ...]: where each
+    cell went in phase contrast (None: lost). Without it a colourless cell is kept where it was last seen.
     """
     n = len(frames)
     out_tid = np.full(n, -1, dtype=np.int64)
@@ -303,10 +308,10 @@ def track_movie(frames: np.ndarray, xy: np.ndarray, red: np.ndarray, green: np.n
     if colourless_frames > max_gap + 1 and present is not None:
         lf = int(uniq.max()) if last_frame is None else int(last_frame)
         def occupied(t, x, y):  # a coloured nucleus is already detected there
-            return len(near(t, np.array([x, y]), 0.6 * nucleus_px)) > 0
+            return len(near(t, np.array([x, y]), OCCUPIED_R * nucleus_px)) > 0
 
         _bridge_colourless(segs, frames, xy, rn, gn, parent, low_conf, virtual, radius, max_gap,
-                           colourless_frames, nucleus_px, present, int(uniq.min()), lf, occupied)
+                           colourless_frames, nucleus_px, present, int(uniq.min()), lf, occupied, follow)
 
     # final ids
     for sid, s in enumerate(segs):
@@ -335,13 +340,14 @@ def _path_present(present, pa, pb, fa, fb, need=0.6):
 
 
 def _bridge_colourless(segs, frames, xy, rn, gn, parent, low_conf, virtual, radius, max_gap, cl_frames,
-                       nucleus_px, present, first_frame, last_frame, occupied=lambda t, x, y: False):
+                       nucleus_px, present, first_frame, last_frame, occupied=lambda t, x, y: False, follow=None):
     """Follow cells through stretches where both reporters are off (PIP-FUCCI 'colourless').
 
     1. A track that stops and a track that starts nearby later, with a cell visible in phase
        contrast in between, are the same cell (or, if the first ended red, mother and daughters).
     2. A track that stops while phase contrast still shows a cell there carries on as colourless,
-       and a track that starts mid-movie is extended backwards the same way.
+       and a track that starts mid-movie is extended backwards the same way: followed frame by frame
+       in phase contrast (`follow`), and stopped when the cell can no longer be matched.
     The filled-in positions are returned in `virtual`; intensities are measured later.
     """
     divided = set(parent.values())
@@ -406,47 +412,73 @@ def _bridge_colourless(segs, frames, xy, rn, gn, parent, low_conf, virtual, radi
                 low_conf.discard(b)
     # 2. tails and heads: the cell is still there, just without colour
     divided = set(parent.values())
+    tails, heads = [], []
     for a, s in enumerate(segs):
-        if not s or a in divided:
-            continue
-        la = s[-1]
-        fe = int(frames[la])
-        if fe < last_frame:
-            ext, miss = [], 0
-            vx, vy = float(xy[la][0]), float(xy[la][1])
-            for t in range(fe + 1, min(last_frame, fe + cl_frames) + 1):
-                if occupied(t, vx, vy):
-                    break
-                if present(t, vx, vy):
-                    ext.append((t, vx, vy))
-                    miss = 0
-                else:
-                    miss += 1
-                    if miss >= 2:
-                        break
-            while ext and not present(ext[-1][0], vx, vy):
-                ext.pop()
-            if ext:
-                virtual.setdefault(a, []).extend(ext)
+        if s and a not in divided and int(frames[s[-1]]) < last_frame:
+            la = s[-1]
+            tails.append([a, int(frames[la]), float(xy[la][0]), float(xy[la][1])])
     for b, s in enumerate(segs):
-        if not s or b in parent:
+        if s and b not in parent and b not in used_b and int(frames[s[0]]) > first_frame:
+            fb = s[0]
+            heads.append([b, int(frames[fb]), float(xy[fb][0]), float(xy[fb][1])])
+    for items, step, stop in ((tails, 1, last_frame), (heads, -1, first_frame)):
+        for sid, ext in _extend(items, step, stop, cl_frames, present, occupied, follow).items():
+            virtual.setdefault(sid, []).extend(ext)
+
+
+def _extend(items, step, stop, cl_frames, present, occupied, follow):
+    """Carry colourless cells on from where their colour ends (step 1) or back from where it starts
+    (step -1), all cells one frame at a time so each phase image is read once. items: [seg, frame, x, y].
+    Returns {seg: [(frame, x, y), ...]} with the frames where phase contrast shows the cell."""
+    live = {}
+    for sid, f0, x, y in items:
+        live[sid] = {"f0": f0, "at": f0, "x": x, "y": y, "ext": [], "miss": 0}
+    out = {}
+    if not live:
+        return out
+    f0s = [v["f0"] for v in live.values()]
+    if step > 0:
+        t_first, t_last = min(f0s) + 1, min(max(f0s) + cl_frames, stop)
+    else:
+        t_first, t_last = max(f0s) - 1, max(min(f0s) - cl_frames, stop)
+    for t in range(t_first, t_last + step, step):
+        todo = [(sid, v) for sid, v in live.items() if step * (t - v["f0"]) >= 1]
+        if not todo:
             continue
-        fb = s[0]
-        fs = int(frames[fb])
-        if fs > first_frame and b not in used_b:
-            ext, miss = [], 0
-            vx, vy = float(xy[fb][0]), float(xy[fb][1])
-            for t in range(fs - 1, max(first_frame, fs - cl_frames) - 1, -1):
-                if occupied(t, vx, vy):
-                    break
-                if present(t, vx, vy):
-                    ext.append((t, vx, vy))
-                    miss = 0
+        if follow is not None:  # where each cell went since its last known position
+            by_from = {}
+            for sid, v in todo:
+                by_from.setdefault(v["at"], []).append((sid, v))
+            moved = {}
+            for f_from, grp in by_from.items():
+                res = follow(f_from, t, [(v["x"], v["y"]) for _, v in grp])
+                for (sid, _), r in zip(grp, res):
+                    moved[sid] = r
+        for sid, v in todo:
+            done = step * (t - v["f0"]) > cl_frames
+            if not done and follow is not None:
+                r = moved.get(sid)
+                if r is None:
+                    done = True  # lost in phase contrast: it moved away, left, or was never there
                 else:
-                    miss += 1
-                    if miss >= 2:
-                        break
-            while ext and not present(ext[-1][0], vx, vy):
-                ext.pop()
-            if ext:
-                virtual.setdefault(b, []).extend(ext)
+                    v["x"], v["y"], v["at"] = float(r[0]), float(r[1]), t
+            if not done and occupied(t, v["x"], v["y"]):
+                done = True  # a coloured nucleus is there: the cell itself, coloured again, or a neighbour
+            if not done:
+                if present(t, v["x"], v["y"]):
+                    v["ext"].append((t, v["x"], v["y"]))
+                    v["miss"] = 0
+                else:
+                    v["miss"] += 1
+                    done = v["miss"] >= 2
+            if done or t == t_last:
+                ext = v["ext"]
+                while ext and not present(ext[-1][0], ext[-1][1], ext[-1][2]):
+                    ext.pop()
+                if ext:
+                    out[sid] = ext
+                live.pop(sid)
+    for sid, v in live.items():  # (not reached: every cell is closed at t_last)
+        if v["ext"]:
+            out[sid] = v["ext"]
+    return out

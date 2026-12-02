@@ -494,6 +494,35 @@ def durations_by_condition(exp: Experiment) -> dict:
     return {"conditions": out, "precision_h": exp.settings.interval_h}
 
 
+def colourless_context(exp: Experiment, well: str, field: int, frame: int, sub=None) -> dict:
+    """For each colourless (followed on phase contrast) cell in one image: how long ago its track last
+    had a coloured nucleus and in which phase, and how long until it is coloured again, if it is."""
+    c = exp.cells
+    if c is None or "interp" not in c:
+        return {}
+    if sub is None:
+        sub = c[(c["well"] == well) & (c["field"] == field) & (c["frame"] == frame)]
+    keys = set(sub.loc[sub["interp"].values.astype(bool), "track"])
+    if not keys:
+        return {}
+    mv = c[(c["well"] == well) & (c["field"] == field) & c["track"].isin(keys) & ~c["interp"].values.astype(bool)]
+    hours = exp.frame_hours()
+    col = _call_col(mv) if len(mv) else "phase"
+    h = lambda f: hours[int(f)] if 0 <= int(f) < len(hours) else float(f)  # noqa: E731
+    out = {}
+    for k, g in mv.groupby("track"):
+        g = g.sort_values("frame")
+        before, after = g[g["frame"] < frame], g[g["frame"] > frame]
+        d = {}
+        if len(before):
+            d["cl_since_h"] = round(h(frame) - h(before["frame"].iloc[-1]), 1)
+            d["cl_was"] = int(before[col].iloc[-1])
+        if len(after):
+            d["cl_until_h"] = round(h(after["frame"].iloc[0]) - h(frame), 1)
+        out[k] = d
+    return out
+
+
 def frame_cells(exp: Experiment, well: str, field: int, frame: int) -> dict:
     """Every cell in one image, for the numbered overlay in the viewer."""
     c = exp.cells
@@ -507,6 +536,7 @@ def frame_cells(exp: Experiment, well: str, field: int, frame: int) -> dict:
         debris = track_score_map(exp)  # suggested as debris by what was learned from her removals
     except Exception:  # noqa: BLE001 - suggestions never stop the viewer
         debris = {}
+    cl = colourless_context(exp, well, field, frame, sub)
     cells = []
     for lbl, k, t, x, y, p, i in zip(sub.index, sub["track"], sub["tid"], sub["x"], sub["y"], sub[col],
                                      sub["interp"] if "interp" in sub else [False] * len(sub)):
@@ -514,7 +544,7 @@ def frame_cells(exp: Experiment, well: str, field: int, frame: int) -> dict:
         cells.append({"key": k, "id": int(t), "x": round(float(x), 1), "y": round(float(y), 1), "call": int(p),
                       "interp": bool(i), "excluded": k in ex, "removed": rm,
                       "rid": which.get(lbl if rm == "object" else k, -1) if rm else -1,
-                      "debris": debris.get(k) if not rm and not i else None})
+                      "debris": debris.get(k) if not rm and not i else None, **(cl.get(k, {}) if i else {})})
     mv = f"{well}_{int(field)}"
     patches = [{"x": r["x"], "y": r["y"], "every": r["frame"] < 0, "rid": i}
                for i, r in enumerate(exp.settings.removed)

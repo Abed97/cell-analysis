@@ -102,6 +102,11 @@ h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text2); }
 .setrow .lbl span { font-size: 12px; color: var(--muted); }
 .setrow .der { flex: 1 1 260px; font-family: var(--mono); font-size: 13px; color: var(--text2); }
 .stat { display: flex; flex-direction: column; gap: 2px; padding: 12px; border-radius: 8px; background: var(--panel2); min-width: 0; }
+.stat-btn { border: 1px solid transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.stat-btn:hover { border-color: #B4BAC2; }
+.stat-btn:focus-visible { outline: 2px solid var(--focus, #9CC2FF); outline-offset: 2px; }
+@keyframes cl-blink { 0%, 100% { opacity: 1; } 50% { opacity: .15; } }
+.cl-flash .cl-mark { animation: cl-blink .5s ease-in-out 4; }
 .stat .v { font-family: var(--mono); font-size: 20px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 10px; }
 .path { padding: 10px 12px; border-radius: 8px; background: var(--well); border: 1px solid var(--line); font-family: var(--mono);
@@ -254,3 +259,4 @@ table.dur td:last-child { text-align: right; font-family: var(--mono); }
 .st-methods { margin: 10px 0; padding: 10px 12px; border-left: 3px solid var(--line); }
 .st-methods p { margin: 4px 0 0; font-size: 13px; line-height: 1.5; }
 [hidden] { display: none !important; }
+.ids-layer .cl-mark { cursor: pointer; }

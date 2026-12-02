@@ -54,8 +54,13 @@ affected; they live next to the images.
    **Run analysis**. Frames are processed in parallel on several cores.
 2. **Segment & gate** – step through each field frame by frame (buttons, frame number, or the
    arrow keys; Shift + arrow jumps five frames, Space plays). Layers: background removed,
-   nucleus outlines coloured by phase, **cell numbers** (the track number of every cell), and
-   the confluence area. Click a cell to select it and follow it through the movie, then open it
+   nucleus outlines coloured by phase, **colourless cells** (dashed grey circles, on by default),
+   **cell numbers** (the track number of every cell), and the confluence area. *Nuclei here*
+   counts green or red nuclei; *Colourless* counts cells whose nucleus was green or red earlier and
+   has gone dark, while phase contrast still shows the cell (click the number to make the circles
+   blink; click a circle to see how long ago it lost its colour and which phase it was in, and
+   remove it if nothing is there). Cells that never had a coloured nucleus are only in confluence.
+   Click a cell to select it and follow it through the movie, then open it
    in Single cells or in its family tree. Outlines can be thin, medium or thick (medium by
    default, with a thin dark edge so they show on any colour); exported images follow the choice.
    **Phase gates**: *Clusters* (the default for new experiments) or *Lines* (see below).
@@ -318,7 +323,12 @@ The app says when the images are 8-bit, and warns only when one picture mixes se
   frame before, the daughters' red drops and they look alike. Both daughters are tracked; doubtful
   parent assignments are flagged for review rather than forced. Cells with neither reporter on
   (just after division, early G1) are followed on phase contrast for up to a set time and shown
-  as "Colourless", so tracks are not broken there.
+  as "Colourless", so tracks are not broken there. From where its colour ends (or back from where
+  it starts), each cell is followed image by image by its look in phase contrast (the patch around
+  it, matched within the distance a cell moves), and stops when phase contrast no longer shows a
+  cell there, a coloured nucleus is in its place, or it reaches the edge of the image. On the
+  synthetic data this put 63% of colourless positions on a truly colourless cell, against 55% when
+  the position stayed where the colour was last seen, with as many colourless cells found.
 - **Phase calls**: raw calls, then smoothing per track that enforces G1 → S → G2/M, so cells
   don't flicker between phases. Raw calls come from **clusters** (machine learning, the default
   for new experiments) or the two gate **lines**. Clusters: a Gaussian mixture model (MAP-EM, in

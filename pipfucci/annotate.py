@@ -23,6 +23,7 @@ TEXT_RGB = {0: (95, 212, 135), 1: (240, 124, 153), 2: (242, 201, 76), 3: (180, 1
 CONF_RGB = (89, 191, 255)
 DEBRIS_RGB = (255, 140, 38)
 PHASE_NAMES = {0: "G1", 1: "S", 2: "G2/M"}
+CL_RGB = (210, 214, 220)  # colourless cells (dashed circles), as in the viewer
 BAR_STEPS = (5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000)
 TEXT_SCALE = {"small": 0.75, "medium": 1.0, "large": 1.35}
 
@@ -52,7 +53,7 @@ def parts(exp, well: str, field: int, frame: int, layers: set, numbers: bool = F
     x0, y0, x1, y1 = crop if crop else (0, 0, w, h)
     x0, y0, x1, y1 = max(0, int(x0)), max(0, int(y0)), min(w, int(x1)), min(h, int(y1))
     out = {"base": base[y0:y1, x0:x1], "offset": (x0, y0), "full_shape": (h, w), "labels": None, "lut": None,
-           "conf": None, "debris": None, "numbers": [], "sel": None}
+           "conf": None, "debris": None, "numbers": [], "sel": None, "colourless": []}
     c = exp.cells
     sub = c[(c["well"] == well) & (c["field"] == field) & (c["frame"] == frame)] if c is not None else None
     if ("masks" in layers or family) and sub is not None:
@@ -87,6 +88,12 @@ def parts(exp, well: str, field: int, frame: int, layers: set, numbers: bool = F
             kept, debris = keep[lab], (lab > 0) & ~keep[lab]
             # half resolution: crop in half pixels, keep the sub-pixel offset
             out["conf"], out["debris"] = kept, debris
+    if "cl" in layers and sub is not None and "interp" in sub:
+        cl = sub[sub["interp"].values.astype(bool)]
+        gone = exp.removed_rows(cl)
+        for x, y, trk, rm in zip(cl["x"].values, cl["y"].values, cl["track"].values, gone):
+            if not rm and x0 <= x < x1 and y0 <= y < y1:
+                out["colourless"].append((float(x) - x0, float(y) - y0, trk in family))
     if numbers and sub is not None:
         col = "call" if "call" in sub else "phase"
         ex = exp.excluded_tracks()
@@ -200,6 +207,17 @@ def raster(p: dict, scale: int, pixel_um: float, opts: dict):
         d.text(xy, msg, fill=fill, font=_font(size), anchor=anchor, stroke_width=max(1, int(round(size / 9))),
                stroke_fill=(0, 0, 0))
 
+    if p["colourless"]:  # dashed grey circles, a dark line under each so they show on any background
+        r = 0.55 * opts.get("nucleus_px", 20) * s
+        cw_ = max(2, int(round(lw * 1.5)))
+        n = 16
+        for x, y, sel in p["colourless"]:
+            cx, cy = x * s, y * s
+            box = [cx - r, cy - r, cx + r, cy + r]
+            for i in range(n):
+                a0 = 360 * i / n
+                d.arc(box, a0, a0 + 360 / n * 0.6, fill=(0, 0, 0), width=cw_ + 2)
+                d.arc(box, a0, a0 + 360 / n * 0.6, fill=(255, 255, 255) if sel else CL_RGB, width=cw_)
     if p["numbers"]:
         nfs = 0.8 * unit
         npx = opts.get("nucleus_px", 20) * s
@@ -312,6 +330,13 @@ def svg(p: dict, pixel_um: float, opts: dict) -> str:
                 f'text-anchor="{anchor}" dominant-baseline="{baseline}" fill="{_hex(rgb)}" stroke="#000000" '
                 f'stroke-width="{size / 9:.2f}" paint-order="stroke" stroke-linejoin="round">{msg}</text>')
 
+    if p["colourless"]:
+        r = 0.55 * opts.get("nucleus_px", 20)
+        sw = 1.5 * OUTLINE_CAMERA_PX.get(opts.get("outline", 2), 1.0)
+        circ = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}"/>' for x, y, _ in p["colourless"])
+        parts_out.append(f'<g id="colourless-cells" fill="none" stroke-dasharray="{r * 0.25:.1f} {r * 0.15:.1f}">'
+                         f'<g stroke="#000000" stroke-width="{sw + 1.5:.2f}">{circ}</g>'
+                         f'<g stroke="{_hex(CL_RGB)}" stroke-width="{sw:.2f}">{circ}</g></g>')
     if p["numbers"]:
         npx = opts.get("nucleus_px", 20)
         nfs = 0.8 * unit
