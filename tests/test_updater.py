@@ -173,7 +173,7 @@ def test_backend_that_dies_is_reported(tmp_path):
 
 
 def test_prefs_roundtrip_and_auto_install_off(env, monkeypatch):
-    remote = {"shared_folder": "", "run_on": "here", "worker": False}
+    remote = {"shared_folder": "", "run_on": "here", "worker": False, "fig_raster": "png"}
     assert up.load_prefs() == {"auto_check": True, "auto_install": True, "workers": 0, "notify": True, **remote}
     p = up.save_prefs({"auto_install": False, "workers": "3", "bogus": 1, "notify": 0})
     assert p == {"auto_check": True, "auto_install": False, "workers": 3, "notify": False, **remote}
@@ -224,3 +224,27 @@ def test_https_falls_back_when_a_trust_store_fails(monkeypatch):
     assert net.urlopen("https://example.org") == "ok"
     assert tried == ["certifi"]  # remembers what worked
     net._good.clear()
+
+
+def test_figure_picture_format_pref(env):
+    assert up.load_prefs()["fig_raster"] == "png"
+    assert up.save_prefs({"fig_raster": "both"})["fig_raster"] == "both"
+    assert up.save_prefs({"fig_raster": "jpeg"})["fig_raster"] == "png"  # anything unknown falls back to PNG
+
+
+def test_figure_pictures_png_tiff_at_300_dpi(tmp_path):
+    from PIL import Image
+
+    from pipfucci.server import raster_files
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (40, 20), (0, 0, 0, 0)).save(buf, format="PNG")  # transparent, as the window draws it
+    files = raster_files(buf.getvalue(), tmp_path / "Fig A", "both")
+    assert [p.name for p in files] == ["Fig A.png", "Fig A.tif"]
+    for p in files:
+        im = Image.open(p)
+        assert im.size == (40, 20) and im.mode == "RGB" and im.getpixel((0, 0)) == (255, 255, 255)
+        assert round(im.info["dpi"][0]) == 300
+    assert Image.open(files[1]).format == "TIFF"
+    assert [p.suffix for p in raster_files(buf.getvalue(), tmp_path / "B", "tif")] == [".tif"]
+    assert [p.suffix for p in raster_files(buf.getvalue(), tmp_path / "C", "png")] == [".png"]

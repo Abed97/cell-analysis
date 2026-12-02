@@ -1713,7 +1713,7 @@ async function loadTrack(key) {
       <div class="exp-panel" id="mont-exp" style="margin-top:0" hidden></div>
       <div class="mont-grid"><div class="mont-labels"><span>Red</span><span>Green</span><span>Phase</span><span>Merge</span></div><img class="montage" src="/api/montage?key=${encodeURIComponent(d.key)}" alt="Image montage of this cell over time"></div>
       <div class="mont-grid"><span class="small muted">Call</span><div class="calls" style="grid-template-columns:repeat(${mcols},minmax(0,1fr))">${calls}</div></div></div>
-    <figure style="margin:0;display:flex;flex-direction:column;gap:6px"><figcaption class="legend"><strong style="font-size:13px;color:var(--text)">Traces</strong><span><span class="ln" style="background:#5FD487"></span>PIP-mVenus</span><span><span class="ln" style="background:#F07C99"></span>mCherry-Geminin</span><span class="muted">Shading = phase call</span><button type="button" class="btn sm" id="tr-save" style="margin-left:auto">${ICON.down} Save PNG + SVG</button></figcaption>${traces}</figure>
+    <figure style="margin:0;display:flex;flex-direction:column;gap:6px"><figcaption class="legend"><strong style="font-size:13px;color:var(--text)">Traces</strong><span><span class="ln" style="background:#5FD487"></span>PIP-mVenus</span><span><span class="ln" style="background:#F07C99"></span>mCherry-Geminin</span><span class="muted">Shading = phase call</span><button type="button" class="btn sm" id="tr-save" style="margin-left:auto" title="PNG or TIFF: choose on the Figures page">${ICON.down} Save ${figFilesLabel()}</button></figcaption>${traces}</figure>
     <div><h3 style="margin-bottom:4px">Phase durations</h3><table class="dur">${durRows}</table></div>
     <div style="display:flex;flex-wrap:wrap;gap:8px">
       <button class="btn" id="tr-exclude">${d.excluded ? 'Include track' : 'Exclude track'}</button>
@@ -1730,7 +1730,7 @@ async function loadTrack(key) {
     b.disabled = true;
     try {
       const r = await saveSVG(`Track ${d.well}-${d.field}-${d.tid} traces`, traceFigure(d, IX.zoom.trace || null));
-      toast('Saved the traces (PNG + SVG).', { action: { label: 'Show in Finder', fn: () => api('reveal', { path: r.path }).catch(fail) }, ms: 12000 });
+      toast(`Saved the traces (${figFilesLabel()}).`, { action: { label: 'Show in Finder', fn: () => api('reveal', { path: r.path }).catch(fail) }, ms: 12000 });
     } catch (er) { fail(er); }
     b.disabled = false;
   };

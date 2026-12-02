@@ -801,7 +801,7 @@ function figSection(def) {
   const body = def.scatter ? '<p style="color:#444;padding:20px">Loading…</p>'
     : waiting && def.arrest ? '<p style="color:#444;padding:20px">Calculating…</p>' : def.ok ? ixChart(def.build, { group: def.id }) : empty;
   return `<section class="card" aria-labelledby="${def.id}-h"><div class="card-head"><div><h2 id="${def.id}-h">${def.title}</h2><p>${def.sub}</p></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end">${def.arrest ? arrestControls() : ''}${def.reporter ? reporterControls() : ''}${def.colonies ? colonyControls() : ''}${def.scatter ? scatterControls() : ''}${def.axes && def.axes.length ? `<button type="button" class="btn sm" data-axes="${def.id}" aria-expanded="${!!S.fig.axOpen[def.id]}">Axes${axSet(def.id) ? ' ·  set' : ''}</button>` : ''}${magControls(def.id)}<button class="btn" data-save="${def.id}" data-name="${esc(def.title)}">${ICON.down} Save PNG + SVG</button></div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end">${def.arrest ? arrestControls() : ''}${def.reporter ? reporterControls() : ''}${def.colonies ? colonyControls() : ''}${def.scatter ? scatterControls() : ''}${def.axes && def.axes.length ? `<button type="button" class="btn sm" data-axes="${def.id}" aria-expanded="${!!S.fig.axOpen[def.id]}">Axes${axSet(def.id) ? ' ·  set' : ''}</button>` : ''}${magControls(def.id)}<button class="btn" data-save="${def.id}" data-name="${esc(def.title)}">${ICON.down} Save ${figFilesLabel()}</button></div></div>
     ${def.axes && S.fig.axOpen[def.id] ? axesEditor(def) : ''}
     ${def.stats && def.ok ? statsControls(def) : ''}
     <div class="fig-card" id="${def.id}" data-mag="${S.fig.mag[def.id] || 0}">${body}</div>
@@ -930,7 +930,7 @@ async function renderFigures(force = false) {
   S.fig.data = d;
   const e = S.st.experiment;
   const defs = figDefs(ctx);
-  main.innerHTML = header(5, 'Figures', `<button class="btn primary" id="fig-saveall">${ICON.down} Export all graphs &amp; figures</button>`)
+  main.innerHTML = header(5, 'Figures', `<div style="display:flex;gap:14px;align-items:center"><span class="small muted" style="display:flex;gap:8px;align-items:center">Pictures ${rasterChooser()}</span><button class="btn primary" id="fig-saveall">${ICON.down} Export all graphs &amp; figures</button></div>`)
     + excludedNote() + experimentsCard(e, d) + stylesCard(d)
     + defs.map(figSection).join('')
     + `<p class="small muted">Saved figures go to the “figures” folder inside “PIP-FUCCI results”: SVG for Illustrator or Inkscape, PNG at 3× for slides. The numbers behind them are in every table export (“Figure data”).</p>`;
@@ -1002,6 +1002,7 @@ function bindFigures(d) {
   };
   const cl = $('#col-log'); if (cl) cl.onchange = () => { S.fig.log = cl.checked; rerenderFig('fig-d'); };
   const sa = $('#fig-saveall'); if (sa) sa.onclick = () => exportAll(sa);
+  bindRasterChooser();
   const setHours = async (hs) => {
     try { const r = await api('settings', { scatter_hours: hs }); S.st = r.state; markSaved(); } catch (err) { return fail(err); }
     rerenderFig('fig-g');
@@ -1086,7 +1087,26 @@ function scatterNear(h) {
   return hours.reduce((bi, x, i) => (Math.abs(x - h) < Math.abs(hours[bi] - h) ? i : bi), 0);
 }
 
-function svgToPng(svgText, scale = 3) {
+// The picture files saved with each figure's SVG (Settings: PNG, TIFF or both), as words for buttons.
+function figRaster() { return (S.prefs && S.prefs.fig_raster) || 'png'; }
+function figFilesLabel() { return { png: 'PNG + SVG', tif: 'TIFF + SVG', both: 'PNG, TIFF + SVG' }[figRaster()]; }
+
+function rasterChooser() {
+  const v = figRaster();
+  return `<div class="seg" role="group" aria-label="Picture files saved with each figure" title="Saved with every figure, next to its SVG, at 300 dpi">${[['png', 'PNG'], ['tif', 'TIFF'], ['both', 'Both']].map(([k, n]) => `<button type="button" data-raster="${k}" aria-pressed="${v === k}">${n}</button>`).join('')}</div>`;
+}
+
+function bindRasterChooser(after) {
+  $$('[data-raster]').forEach((b) => b.onclick = async () => {
+    try { S.prefs = await api('prefs', { fig_raster: b.dataset.raster }); } catch (err) { return fail(err); }
+    $$('[data-raster]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.raster === figRaster())));
+    $$('[data-save]').forEach((x) => { x.innerHTML = `${ICON.down} Save ${figFilesLabel()}`; });
+    const tr = $('#tr-save'); if (tr) tr.innerHTML = `${ICON.down} Save ${figFilesLabel()}`;
+    if (after) after();
+  });
+}
+
+function svgToPng(svgText, scale = 300 / 96) {  // 300 dpi at the figure's size on screen
   return new Promise((resolve, reject) => {
     const m = /width="(\d+(?:\.\d+)?)" height="(\d+(?:\.\d+)?)"/.exec(svgText);
     const w = m ? +m[1] : 800, h = m ? +m[2] : 400;
@@ -1107,7 +1127,7 @@ function svgToPng(svgText, scale = 3) {
 async function saveSVG(name, svgText, folder = null) {
   let png = null;
   try { png = await svgToPng(svgText); } catch (e) { /* SVG still saved */ }
-  return api('save_figure', { name, svg: '<?xml version="1.0" encoding="UTF-8"?>\n' + svgText, png, folder });
+  return api('save_figure', { name, svg: '<?xml version="1.0" encoding="UTF-8"?>\n' + svgText, png, folder, raster: figRaster() });
 }
 
 async function saveFigure(id, name, announce) {
@@ -1115,12 +1135,12 @@ async function saveFigure(id, name, announce) {
   if (!el) return null;
   try {
     const r = await saveSVG(name, ixCleanSVG(el));
-    if (announce) toast(`Saved “${name}” (PNG + SVG).`, { action: { label: 'Show in Finder', fn: () => api('reveal', { path: r.path }).catch(fail) }, ms: 12000 });
+    if (announce) toast(`Saved “${name}” (${figFilesLabel()}).`, { action: { label: 'Show in Finder', fn: () => api('reveal', { path: r.path }).catch(fail) }, ms: 12000 });
     return r;
   } catch (e) { fail(e); return null; }
 }
 
-// Every graph and figure, full time range, PNG + SVG, into one dated folder.
+// Every graph and figure, full time range, SVG plus the chosen pictures (PNG, TIFF or both), into one dated folder.
 async function exportAll(btn) {
   const label = btn ? btn.innerHTML : '';
   const setLabel = (t) => { if (btn) btn.textContent = t; };
@@ -1152,7 +1172,7 @@ async function exportAll(btn) {
       await api(statsQuery('arrest') + `&save=1&folder=${encodeURIComponent(folder)}`).catch(() => null);
       await api(`km?save=1&folder=${encodeURIComponent(folder)}`).catch(() => null);
     }
-    if (last) toast(`Exported ${n} graphs and figures (PNG + SVG)${statsOpts().on ? ' and the statistics tables' : ''}.`, { action: { label: 'Show in Finder', fn: () => api('reveal', { path: last.folder }).catch(fail) }, ms: 15000 });
+    if (last) toast(`Exported ${n} graphs and figures (${figFilesLabel()})${statsOpts().on ? ' and the statistics tables' : ''}.`, { action: { label: 'Show in Finder', fn: () => api('reveal', { path: last.folder }).catch(fail) }, ms: 15000 });
   } catch (e) { fail(e); }
   if (btn) { btn.disabled = false; btn.innerHTML = label; }
 }

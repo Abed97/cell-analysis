@@ -436,6 +436,36 @@ def update_now() -> dict:
     return {"url": f"http://127.0.0.1:{port}/", "version": ver}
 
 
+FIG_DPI = 300  # the window draws figures at 300/96 of their size on screen, so they print at 300 dpi
+
+
+def raster_files(png: bytes, base: Path, which: str = "png") -> list[Path]:
+    """The figure as a picture: PNG, TIFF (LZW, RGB on white, what most journals ask for) or both,
+    tagged 300 dpi so it opens at its intended size."""
+    import io as _io
+
+    from PIL import Image
+
+    im = Image.open(_io.BytesIO(png))
+    if im.mode in ("RGBA", "LA", "P"):
+        im = im.convert("RGBA")
+        bg = Image.new("RGB", im.size, (255, 255, 255))
+        bg.paste(im, mask=im.split()[-1])
+        im = bg
+    else:
+        im = im.convert("RGB")
+    out = []
+    if which in ("png", "both"):
+        p = base.with_name(base.name + ".png")
+        im.save(p, format="PNG", dpi=(FIG_DPI, FIG_DPI), optimize=True)
+        out.append(p)
+    if which in ("tif", "both"):
+        p = base.with_name(base.name + ".tif")
+        im.save(p, format="TIFF", compression="tiff_lzw", dpi=(FIG_DPI, FIG_DPI))
+        out.append(p)
+    return out
+
+
 def save_figure(b: dict) -> dict:
     import base64
     import re
@@ -455,10 +485,12 @@ def save_figure(b: dict) -> dict:
         p.write_text(b["svg"], encoding="utf-8")
         written.append(p)
     if b.get("png"):
-        data = b["png"].split(",", 1)[-1]
-        p = out / f"{name}{stamp}.png"
-        p.write_bytes(base64.b64decode(data))
-        written.append(p)
+        from .updater import load_prefs
+
+        which = b.get("raster")
+        if which not in ("png", "tif", "both"):
+            which = load_prefs().get("fig_raster", "png")
+        written += raster_files(base64.b64decode(b["png"].split(",", 1)[-1]), out / f"{name}{stamp}", which)
     if not written:
         raise ValueError("Nothing to save.")
     return {"path": str(written[-1]), "folder": str(out)}

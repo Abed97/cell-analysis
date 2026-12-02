@@ -76,7 +76,8 @@ def installed_versions() -> list[tuple[str, Path]]:
 
 
 PREFS_DEFAULT = {"auto_check": True, "auto_install": True, "workers": 0, "notify": True,
-                 "shared_folder": "", "run_on": "here", "worker": False}  # last three: analysing on another Mac
+                 "shared_folder": "", "run_on": "here", "worker": False,  # these three: analysing on another Mac
+                 "fig_raster": "png"}  # pictures saved with each figure's SVG: png, tif or both
 
 
 def load_prefs() -> dict:
@@ -103,6 +104,8 @@ def save_prefs(patch: dict) -> dict:
             cur[k] = "remote" if v == "remote" else "here"
         elif k == "worker":
             cur[k] = bool(v)
+        elif k == "fig_raster":
+            cur[k] = v if v in ("png", "tif", "both") else "png"
         elif k == "workers":
             try:
                 cur[k] = max(0, min(64, int(v)))

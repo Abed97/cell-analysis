@@ -67,13 +67,15 @@ affected; they live next to the images.
    montage saves it for a paper (PNG, TIFF at 300 dpi, or SVG with real text; 2×, 4× or 8× camera
    pixels, repeated, never smoothed): 4 to 24 time points, the rows you tick (mCherry-Geminin,
    PIP-mVenus, phase, merge), with the time above and the phase call below each column, a title
-   and a scale bar, into `figures/Images/`. **Save PNG + SVG** on the traces saves a white,
+   and a scale bar, into `figures/Images/`. **Save** on the traces saves a white,
    publication version (the time range you are zoomed to) with the phase shading and a strip of
    the frame-by-frame call, Colourless included.
 5. **Figures** – publication-style figures on a white background: cell-cycle composition over
    time per condition, time spent in each phase (box plots with every cell), and phase fractions
-   over time. Choose order, colour and dashed lines per condition; **Save PNG + SVG** writes them to
-   `PIP-FUCCI results/figures/`. **Add analysed experiment…** brings other analysed folders into
+   over time. Choose order, colour and dashed lines per condition; **Save** writes them to
+   `PIP-FUCCI results/figures/` as SVG plus the pictures chosen next to *Export all*: **PNG**,
+   **TIFF** (LZW, what most journals ask for) or **Both**, at 300 dpi on a white background. The
+   choice is remembered and also applies to the traces on Single cells. **Add analysed experiment…** brings other analysed folders into
    the Figures and Population pages; conditions with the same name are pooled, wells stay the
    replicates.
 
@@ -255,8 +257,8 @@ points you type (up to 8; the Population page uses the same ones). *Cell-cycle c
 cells* is the stacked version for every cell in the images at each time point; *Cell-cycle
 composition over time* follows only the founder cells and their daughters.
 
-**Export all graphs & figures** (Figures page or the Export card) writes every figure as PNG (3×)
-and SVG into one dated folder in `PIP-FUCCI results/figures/`: composition, phase durations, phase
+**Export all graphs & figures** (Figures page or the Export card) writes every figure as SVG plus
+PNG, TIFF or both (300 dpi) into one dated folder in `PIP-FUCCI results/figures/`: composition, phase durations, phase
 fractions (followed cells and all cells), growth and confluence, colonies (lines and box plots) and
 red-vs-green plots.
 
