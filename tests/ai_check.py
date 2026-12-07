@@ -117,8 +117,16 @@ def hfprobe():
     say("mean_delta_global head:", md.decode(errors="replace"))
     say("generation_config:", get(base + "/raw/main/generation_config.json").decode())
     say("tokenizer_config:", get(base + "/raw/main/tokenizer_config.json").decode())
+    try:  # Arc State's Tahoe model: the run folder (vocabulary, gene order, config)
+        run = "zeroshot/state_generalization_zeroshot_X_hvg"
+        tree = json.loads(get(f"https://huggingface.co/api/models/arcinstitute/ST-HVG-Tahoe/tree/main/{run}?recursive=true"))
+        say("ST-HVG-Tahoe run:", [(t["path"].replace(run + "/", ""), t.get("size")) for t in tree][:60])
+        cfg = get(f"https://huggingface.co/arcinstitute/ST-HVG-Tahoe/raw/main/{run}/config.yaml").decode()
+        say("--- config.yaml:\n" + cfg[:7000])
+    except Exception as e:  # noqa: BLE001
+        say("state run probe failed:", e)
     try:  # Arc State's Tahoe model: what inference needs
-        for repo in ("arcinstitute/ST-HVG-Tahoe", "arcinstitute/ST-Tahoe"):
+        for repo in ("arcinstitute/ST-HVG-Tahoe",):
             tree = json.loads(get(f"https://huggingface.co/api/models/{repo}/tree/main"))
             say(f"{repo}:", [(t["path"], t.get("size")) for t in tree])
             for f in ("README.md", "config.yaml"):
