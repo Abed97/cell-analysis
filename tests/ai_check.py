@@ -210,15 +210,33 @@ def state():
     say("installed:", json.dumps(info), f"in {time.time() - t:.0f} s; size", addons._size_gb(addons.root()), "GB")
     run = addons.models_dir() / "state" / "zeroshot" / "state_generalization_zeroshot_X_hvg"
     with open(run / "var_dims.pkl", "rb") as fh:
-        genes = list(pickle.load(fh)["gene_names"])
+        vd = pickle.load(fh)
+    say("var_dims:", {k: (f"list[{len(v)}] {list(v)[:5]}" if hasattr(v, "__len__") and not isinstance(v, str) else v)
+                      for k, v in vd.items()})
+    probe = (
+        "import sys, torch, json, urllib.request\n"
+        "d = sys.argv[1]\n"
+        "print('data_module:', torch.load(d + '/data_module.torch', map_location='cpu', weights_only=False))\n"
+        "ck = torch.load(d + '/checkpoints/final.ckpt', map_location='cpu', weights_only=False)\n"
+        "hp = ck.get('hyper_parameters', {})\n"
+        "print('hparams:', {k: (f'len {len(v)}: {list(v)[:5]}' if isinstance(v, (list, tuple)) else v) "
+        "for k, v in hp.items() if k != 'gene_names'})\n"
+        "gn = hp.get('gene_names'); print('hp gene_names:', None if gn is None else (len(gn), list(gn)[:10]))\n"
+        "sd = ck['state_dict']; print('first layers:', [(k, tuple(v.shape)) for k, v in list(sd.items())[:6]])\n"
+        "print('last layers:', [(k, tuple(v.shape)) for k, v in list(sd.items())[-4:]])\n"
+        "u = 'https://huggingface.co/api/models/arcinstitute/ST-HVG-Tahoe/tree/main?recursive=1'\n"
+        "for f in json.load(urllib.request.urlopen(u)): print('repo:', f.get('path'), f.get('size'))\n")
+    subprocess.run([str(addons.env_python("state")), "-c", probe, str(run)])
+    genes = list(vd["gene_names"])
     h5 = Path(tempfile.mkdtemp()) / "cells.h5ad"
+    (h5.parent / "genes.txt").write_text("\n".join(genes))
     code = (
         "import sys, numpy as np, anndata as ad, pandas as pd\n"
-        "genes = sys.argv[2].split(',')\n"
+        "genes = open(sys.argv[2]).read().split()\n"
         "rng = np.random.default_rng(0)\n"
         "X = rng.poisson(rng.gamma(0.6, 2.0, len(genes)), (300, len(genes))).astype(np.float32)\n"
         "ad.AnnData(X, var=pd.DataFrame(index=genes)).write_h5ad(sys.argv[1])\n")
-    subprocess.run([str(addons.env_python("state")), "-c", code, str(h5), ",".join(genes)], check=True)
+    subprocess.run([str(addons.env_python("state")), "-c", code, str(h5), str(h5.parent / "genes.txt")], check=True)
     D.fetch_measured()
     t = time.time()
     res = statepred.predict_job(None, None, "G2/M", str(h5), 3, rep, None)
