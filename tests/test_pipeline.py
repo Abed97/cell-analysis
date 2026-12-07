@@ -871,7 +871,8 @@ def test_ai_methods_run_through_the_add_on(tmp_path, fake_vision):
     assert any("Cellpose-SAM" in st for st in stages) and any("Trackastra" in st for st in stages)
     m = next(iter(e.meta["movies"].values()))
     mdir = e.results_dir / "masks" / next(iter(e.meta["movies"]))
-    assert (mdir / "ai" / f"n{m['frames'][0]}.npz").exists() and (mdir / "ai" / f"p{m['frames'][0]}.npz").exists()
+    ai = e.results_dir / "ai" / next(iter(e.meta["movies"]))
+    assert (ai / f"n{m['frames'][0]}.npz").exists() and (ai / f"p{m['frames'][0]}.npz").exists()
     assert (mdir / "trackastra.json").exists()
     assert m["phase_cells"][0] > 0 and m["phase_nocolour"][0] is not None
     assert len(e.cells) > 0 and e.cells["track"].nunique() < len(e.cells)  # linked into tracks
@@ -881,6 +882,14 @@ def test_ai_methods_run_through_the_add_on(tmp_path, fake_vision):
     (mdir / "trackastra.json").unlink()
     e.retrack(workers=1)
     assert (mdir / "trackastra.json").exists()
+    # running again with the same settings reuses the outlines (a stopped run picks up where it was) ...
+    stamp = (ai / f"n{m['frames'][0]}.npz").stat().st_mtime_ns
+    e.run(workers=1, progress=lambda **kw: None)
+    assert (ai / f"n{m['frames'][0]}.npz").stat().st_mtime_ns == stamp
+    # ... and a new nucleus size outlines the nuclei again
+    e.update_settings({"nucleus_um": e.settings.nucleus_um * 1.3})
+    e.run(workers=1, progress=lambda **kw: None)
+    assert (ai / f"n{m['frames'][0]}.npz").stat().st_mtime_ns != stamp
 
 
 def test_ai_method_without_the_add_on_says_so(tmp_path, monkeypatch):

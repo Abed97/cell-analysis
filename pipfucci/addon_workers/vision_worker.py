@@ -27,7 +27,9 @@ def _cellpose():
         dev = device()
         import torch
 
-        CP = models.CellposeModel(gpu=dev != "cpu", device=torch.device(dev))
+        # 16-bit weights are Cellpose's default for NVIDIA cards; on a Mac (CPU, or the GPU of an M1) they are
+        # emulated and many times slower, so 32-bit there.
+        CP = models.CellposeModel(gpu=dev != "cpu", device=torch.device(dev), use_bfloat16=dev == "cuda")
     return CP
 
 
@@ -57,6 +59,9 @@ def warmup(req):
 
 
 def segment(req):
+    import time
+
+    t = time.time()
     img = np.load(req["input"])
     model = _cellpose()
     kw = {"flow_threshold": float(req.get("flow_threshold", 0.4)),
@@ -66,7 +71,9 @@ def segment(req):
     masks = model.eval(img.astype(np.float32), **kw)[0]
     masks = np.asarray(masks)
     np.save(req["output"], masks.astype(np.int32))
-    return {"n": int(masks.max())}
+    print(f"segment {req.get('kind')} {img.shape} diameter {req.get('diameter')}: {int(masks.max())} objects in "
+          f"{time.time() - t:.1f} s", file=sys.stderr, flush=True)
+    return {"n": int(masks.max()), "s": round(time.time() - t, 2)}
 
 
 def track(req):

@@ -40,7 +40,8 @@ def vision():
     say("installed:", json.dumps(info), f"in {time.time() - t:.0f} s;",
         "size", addons._size_gb(addons.root()), "GB")
     work = Path(tempfile.mkdtemp())
-    src = make_demo(work / "src", wells={"B2": "slow", "C2": "fast"}, n_frames=24, seed=7)
+    # small: GitHub's Macs have no usable GPU, so Cellpose-SAM runs on the CPU here (her Macs use the GPU)
+    src = make_demo(work / "src", wells={"B2": "slow"}, n_frames=10, shape=(256, 320), seed=7)
     rows = {}
     for name, cfg in [("built-in", {}), ("cellpose nuclei", {"method": "cellpose"}),
                       ("cellpose cells", {"cells_method": "cellpose"}), ("trackastra", {"track_method": "trackastra"}),
@@ -59,7 +60,9 @@ def vision():
                       "confluence": round(mv["confluence"][0], 3)}
         say(f"{name:16s}", json.dumps(rows[name]))
     log = addons.env_dir("vision") / "worker.log"
-    say("worker log tail:", "\n".join(log.read_text().splitlines()[-15:]) if log.exists() else "-")
+    if log.exists():
+        lines = log.read_text().splitlines()
+        say("worker log:", "\n".join([x for x in lines if x.startswith("segment")][:6] + lines[-8:]))
     assert rows["cellpose nuclei"]["seg_recall"] > 0.8, "Cellpose-SAM found too few nuclei"
     assert rows["cellpose cells"]["phase_cells"], "Cellpose-SAM found no cells in phase contrast"
     assert rows["trackastra"]["link_acc"] > 0.9

@@ -1,10 +1,10 @@
 """The AI steps of an analysis, run before the normal pipeline uses their results.
 
 Cellpose-SAM (nuclei and/or whole cells in phase contrast) and Trackastra run in the vision add-on, one
-model in memory on the Mac's GPU, image after image. Their output is saved next to the masks:
-  <movie>/ai/n<frame>.npz   nucleus labels (Cellpose-SAM on the red + green image)
-  <movie>/ai/p<frame>.npz   cell labels in phase contrast (Cellpose-SAM)
-  <movie>/trackastra.json   links between nuclei: [[frame, label, frame, label], ...]
+model in memory on the Mac's GPU, image after image. Their output is saved in the results folder:
+  ai/<movie>/n<frame>.npz   nucleus labels (Cellpose-SAM on the red + green image; kept between runs)
+  ai/<movie>/p<frame>.npz   cell labels in phase contrast (Cellpose-SAM)
+  masks/<movie>/trackastra.json   links between nuclei: [[frame, label, frame, label], ...]
 The normal segmentation and tracking read them; nothing else changes.
 """
 from __future__ import annotations
@@ -37,9 +37,24 @@ def nuclear_image(paths: dict, bg_r: float):
     return sum(np.clip(c, 0, None) / seg.robust_scale(c) for c in chans).astype(np.float32)
 
 
-def _save_labels(path: Path, lab: np.ndarray):
+def _save_labels(path: Path, lab: np.ndarray, key: str = ""):
     lab = np.asarray(lab)
-    np.savez_compressed(path, labels=lab.astype(np.uint16 if lab.max() < 65535 else np.uint32))
+    np.savez_compressed(path, labels=lab.astype(np.uint16 if lab.max() < 65535 else np.uint32), key=np.array(key))
+
+
+def _done(path: Path, key: str) -> bool:
+    """Already outlined with the same image and settings (so a stopped run picks up where it was)."""
+    try:
+        with np.load(path) as z:
+            return "key" in z and str(z["key"]) == key
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def cellpose_diameter(nucleus_px: float):
+    """Cellpose-SAM works at any size from about 7.5 px; it scales an image by 30 / diameter. Scaling small
+    nuclei up to 15 px helps it; scaling every image to 30 px would make it 4-9x slower for nothing."""
+    return 2.0 * nucleus_px if nucleus_px < 15 else None
 
 
 def load_labels(path: Path):
@@ -77,27 +92,35 @@ def segment_all(movie_info: dict, sd: dict, out_root: Path, progress, cancel) ->
             d.mkdir(parents=True, exist_ok=True)
             paths = info["paths"][f]
             if nuclei:
-                img = nuclear_image(paths, bg_r)
-                if img is not None:
-                    np.save(tmp / "in.npy", img)
-                    w.call({"cmd": "segment", "input": str(tmp / "in.npy"), "output": str(tmp / "out.npy"),
-                            "diameter": sd["nucleus_px"], "kind": "nuclei"}, cancel=cancel)
-                    _save_labels(d / f"n{f}.npz", np.load(tmp / "out.npy"))
+                diam = cellpose_diameter(sd["nucleus_px"])
+                key = f"nuclei|{diam}|{bg_r}|{paths.get('red')}|{paths.get('green')}"
+                if not _done(d / f"n{f}.npz", key):
+                    img = nuclear_image(paths, bg_r)
+                    if img is not None:
+                        np.save(tmp / "in.npy", img)
+                        w.call({"cmd": "segment", "input": str(tmp / "in.npy"), "output": str(tmp / "out.npy"),
+                                "diameter": diam, "kind": "nuclei"}, cancel=cancel)
+                        _save_labels(d / f"n{f}.npz", np.load(tmp / "out.npy"), key)
                 done += 1
                 tick()
             if cells:
-                ph = io.read_channel(paths.get("phase"))
-                if ph is not None:
-                    np.save(tmp / "in.npy", ph.astype(np.float32))
-                    w.call({"cmd": "segment", "input": str(tmp / "in.npy"), "output": str(tmp / "out.npy"),
-                            "diameter": None, "kind": "cells"}, cancel=cancel)
-                    _save_labels(d / f"p{f}.npz", np.load(tmp / "out.npy"))
+                key = f"cells|{paths.get('phase')}"
+                if not _done(d / f"p{f}.npz", key):
+                    ph = io.read_channel(paths.get("phase"))
+                    if ph is not None:
+                        np.save(tmp / "in.npy", ph.astype(np.float32))
+                        w.call({"cmd": "segment", "input": str(tmp / "in.npy"), "output": str(tmp / "out.npy"),
+                                "diameter": None, "kind": "cells"}, cancel=cancel)
+                        _save_labels(d / f"p{f}.npz", np.load(tmp / "out.npy"), key)
                 done += 1
                 tick()
 
 
 def ai_dir_for(mask_dir: str | Path) -> Path:
-    return Path(mask_dir) / "ai"
+    """Cellpose-SAM outlines of a movie: <results>/ai/<movie>, next to masks/ rather than inside it, so they
+    survive a stopped or repeated run (masks.new is thrown away) and slow AI work is never done twice."""
+    mask_dir = Path(mask_dir)
+    return mask_dir.parent.parent / "ai" / mask_dir.name
 
 
 def track_all(movie_info: dict, sd: dict, mask_root: Path, progress, cancel) -> None:
