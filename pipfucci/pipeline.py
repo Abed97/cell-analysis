@@ -20,6 +20,7 @@ from scipy import ndimage as ndi
 from . import io_incucyte as io
 from .focus import score as focus_score
 from . import segment as seg
+from .ai_passes import ai_dir_for, links_for, load_labels
 from .track import track_movie
 
 DET_KEYS = ("frame", "label", "x", "y", "area", "red", "green", "red_med", "green_med", "edge")
@@ -86,7 +87,7 @@ def segment_chunk(job: dict) -> dict:
     nucleus_px = s["nucleus_px"]
     bg_r = s.get("bg_radius_px", nucleus_px)
     det = {k: [] for k in DET_KEYS}
-    steps, conf, sharp = {}, {}, {}
+    steps, conf, sharp, cells = {}, {}, {}, {}
     ranges = {}
     shape = None
     mask_path = Path(job["mask_path"])
@@ -117,9 +118,9 @@ def segment_chunk(job: dict) -> dict:
                 rr = display_range(im)
                 if rr is not None:
                     ranges[name] = rr
-        if s.get("method") == "cellpose" and seg.cellpose_available():
-            labels = seg.segment_cellpose(r_bg, g_bg, nucleus_px)
-        else:
+        ai = ai_dir_for(mask_path.parent)
+        labels = load_labels(ai / f"n{f}.npz") if s.get("method") == "cellpose" else None
+        if labels is None:
             labels = seg.segment_classic(r_bg, g_bg, nucleus_px, s.get("sensitivity", 0.5))
         shape = labels.shape
         q = seg.quantify(labels, r_bg, g_bg, s["edge_margin_px"])
@@ -127,7 +128,15 @@ def segment_chunk(job: dict) -> dict:
         det["frame"].append(np.full(nq, f, dtype=np.int32))
         for key in DET_KEYS[1:]:
             det[key].append(np.asarray(q[key]))
-        c, _, cmask = seg.confluence(phase, nucleus_px, job.get("conf_ref"), nuclei=labels, **conf_kw(s))
+        cell_lab = load_labels(ai / f"p{f}.npz") if s.get("cells_method") == "cellpose" else None
+        if cell_lab is not None:
+            # Cellpose-SAM outlined every cell in phase contrast: the confluence mask is those cells
+            # (at half size, like the built-in mask), and cells with no coloured nucleus are counted
+            cmask = (cell_lab[::2, ::2] > 0) | (labels[::2, ::2] > 0)
+            c = float(cmask.mean())
+            cells[f] = cell_counts(cell_lab, labels, nucleus_px)
+        else:
+            c, _, cmask = seg.confluence(phase, nucleus_px, job.get("conf_ref"), nuclei=labels, **conf_kw(s))
         conf[f] = c
         sharp[f] = focus_score(phase if phase is not None else (red if red is not None else green))  # blur check
         reg = phase if phase is not None else np.nan_to_num(r_bg if g_bg is None else (g_bg if r_bg is None else r_bg + g_bg))
@@ -147,7 +156,23 @@ def segment_chunk(job: dict) -> dict:
     tmp.replace(mask_path)
     cat = {k: (np.concatenate(v) if v else np.zeros(0)) for k, v in det.items()}
     return {"movie": job["movie"], "frames": list(job["frames"]), "det": cat, "steps": steps, "conf": conf,
-            "focus": sharp, "ranges": ranges, "shape": list(shape) if shape else None, "seconds": time.time() - t0}
+            "focus": sharp, "cells": cells, "ranges": ranges, "shape": list(shape) if shape else None,
+            "seconds": time.time() - t0}
+
+
+def cell_counts(cell_lab: np.ndarray, nuclei: np.ndarray, nucleus_px: float) -> list[int]:
+    """[cells, cells without a coloured nucleus] in one image: a cell outlined in phase contrast with
+    (almost) no detected green or red nucleus inside it has no colour. Specks smaller than a fifth of a
+    nucleus are not counted as cells."""
+    n = int(cell_lab.max())
+    if n == 0:
+        return [0, 0]
+    area = np.bincount(cell_lab.ravel(), minlength=n + 1)
+    inside = np.bincount(cell_lab[nuclei > 0].ravel(), minlength=n + 1)
+    min_area = 0.2 * np.pi * (nucleus_px / 2) ** 2
+    real = area[1:] >= min_area
+    coloured = inside[1:] >= 0.25 * np.pi * (nucleus_px / 2) ** 2 * 0.5
+    return [int(real.sum()), int((real & ~coloured).sum())]
 
 
 class PhaseFollower:
@@ -501,11 +526,13 @@ def track_job(job: dict) -> dict:
     follow = PhaseFollower(phase, sh, nucleus_px, min(s["search_radius_px"], 1.5 * nucleus_px)) \
         if has_cells and phase and s.get("follow_phase", True) else None
     cover = NucleusCover(masks, sh, nucleus_px)
+    links = links_for(cat, job["mask_dir"]) if s.get("track_method") == "trackastra" else None
     tr = track_movie(cat["frame"].astype(np.int64), np.stack([xr, yr], axis=1) if xr.size else np.zeros((0, 2)),
                      cat["red"], cat["green"], cat["area"], s["search_radius_px"], s["max_gap_frames"],
                      s["daughter_radius_px"], nucleus_px, s.get("min_cycle_frames", 4),
                      colourless_frames=s.get("colourless_frames", 0) if has_cells else 0,
-                     present=present if has_cells else None, last_frame=frames[-1], follow=follow)
+                     present=present if has_cells else None, last_frame=frames[-1], follow=follow,
+                     links=links)
 
     # a colourless cell cannot be where a nucleus was detected, and one spot holds one cell. Positions
     # that fail are dropped, not the stretch: a cell often passes a neighbour and carries on (on the
@@ -581,6 +608,7 @@ def track_job(job: dict) -> dict:
         "colonies": meas["colonies"],
         "colony_area": meas["colony_area"],
         "focus": [(job.get("focus") or {}).get(f) for f in frames],
+        "cells": [(job.get("cells") or {}).get(f) for f in frames],
         "shifts": [list(sh[f]) for f in frames],
         "ranges": job["ranges"],
         "shape": shape,

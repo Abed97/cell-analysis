@@ -7,3 +7,4 @@ dmg/
 *.dmg
 pipfucci/_build_info.py
 .pytest_cache/
+packaging/bin/

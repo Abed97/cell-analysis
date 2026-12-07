@@ -651,13 +651,18 @@ def detection_stats(exp: Experiment, well: str, field: int, frame: int) -> dict:
     sub = sub[~gone]
     n_interp = int(colourless_rows(sub).sum())
     sub = sub[~sub["interp"]] if "interp" in sub else sub
-    conf = ncol = acol = None
+    conf = ncol = acol = pc = pn = None
     m = exp.meta.get("movies", {}).get(f"{well}_{field}")
     if m and frame in m["frames"]:
         i = m["frames"].index(frame)
         conf = m["confluence"][i]
         ncol = (m.get("colonies") or [None] * (i + 1))[i]
         acol = (m.get("colony_area") or [None] * (i + 1))[i]
-    return {"detected": int(len(sub)), "colourless": n_interp, "removed": n_removed,
-            "confluence": None if conf is None else round(conf * 100, 1),
-            "colonies": ncol, "colony_area": None if acol is None else round(acol)}
+        pc = (m.get("phase_cells") or [None] * (i + 1))[i]  # cells outlined by Cellpose-SAM
+        pn = (m.get("phase_nocolour") or [None] * (i + 1))[i]
+    out = {"detected": int(len(sub)), "colourless": n_interp, "removed": n_removed,
+           "confluence": None if conf is None else round(conf * 100, 1),
+           "colonies": ncol, "colony_area": None if acol is None else round(acol)}
+    if pc is not None:
+        out.update({"phase_cells": pc, "phase_nocolour": pn})
+    return out

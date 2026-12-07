@@ -149,6 +149,14 @@ function startPolling(force = false) {
     if (p.running) { setTimeout(tick, 700); return; }
     S.polling = false;
     try { await refreshState(); } catch (e) { /* next poll catches up */ }
+    if (p.job === 'addon') {
+      if (p.error) toast('Installing the add-on failed: ' + p.error, { bad: true });
+      else if (p.cancelled) toast('Cancelled.');
+      else toast(`${p.experiment || 'The add-on'} is installed.`);
+      if (S.modal === 'settings') renderAddonSettings();
+      if (S.view === 'experiment') render();
+      return;
+    }
     const what = p.job === 'retrack' ? 'Re-tracking' : p.job === 'measure' || p.job === 'remask' ? 'Confluence' : p.job === 'focus' ? 'The blur check' : 'Analysis';
     if (p.job === 'focus' && p.stage === 'Done') { if (S.view === 'viewer') loadChecks(); toast('Checked every image for blur.'); return; }
     if (p.error) toast(`${what} failed: ` + p.error, { bad: true });
@@ -416,6 +424,44 @@ function setRow(id, label, hint, value, unit, step, derived, placeholder = '') {
     <div class="der">${derived}</div></div>`;
 }
 
+// The three analysis steps that have an AI alternative: she picks, with one line on each choice.
+const METHODS = [
+  ['method', 'Nuclei (green and red)', [
+    ['classic', 'Built-in', 'Fast and tuned for PIP-FUCCI. Nuclei that touch in dense colonies can be merged into one.'],
+    ['cellpose', 'Cellpose-SAM', 'AI that separates touching nuclei better. About 1–3 s per image on the Mac mini, several times slower on the MacBook.']]],
+  ['cells_method', 'Cells in phase contrast', [
+    ['classic', 'Built-in', 'Turns the phase image into a covered area (confluence). It does not tell single cells apart.'],
+    ['cellpose', 'Cellpose-SAM', 'AI that outlines every cell, with or without a reporter: confluence from real cells, and a count of cells that have no colour at all.']]],
+  ['track_method', 'Tracking', [
+    ['classic', 'Built-in', 'Follows cells using the PIP-FUCCI colours and calls divisions from them. Fast.'],
+    ['trackastra', 'Trackastra', 'AI trained on many live-cell movies follows the cells; a division counts when the colours agree. About a minute more per field.']]],
+];
+const AI_VALUES = new Set(['cellpose', 'trackastra']);
+
+function methodsCard(e) {
+  const s = e.settings;
+  const ad = S.st.addons || {}, vis = ((ad.addons || {}).vision) || {};
+  const p = S.st.progress || {};
+  const installing = p.running && p.job === 'addon';
+  const wantsAI = METHODS.some(([f]) => AI_VALUES.has(s[f]));
+  const rows = METHODS.map(([field, label, opts]) => `<div class="mrow"><div class="mlabel">${esc(label)}</div><div class="choices" role="radiogroup" aria-label="${esc(label)}">${opts.map(([v, name, line]) => {
+    const ai = AI_VALUES.has(v);
+    const off = ai && !ad.supported;
+    return `<button type="button" class="choice" role="radio" data-method="${field}" data-v="${v}" aria-pressed="${s[field] === v}" aria-checked="${s[field] === v}" ${off ? `disabled title="${esc(ad.why || '')}"` : ''}><span class="cname">${esc(name)}${ai ? ' <span class="aitag">AI</span>' : ''}</span><span class="cline">${esc(line)}</span></button>`;
+  }).join('')}</div></div>`).join('');
+  let note = '';
+  if (!ad.supported) note = `<div class="info">${ICON.info}<span>${esc(ad.why || 'AI add-ons are not available on this Mac.')}</span></div>`;
+  else if (installing) note = `<div class="info">${ICON.info}<span>Installing the Image AI add-on: ${esc(p.stage || '')} ${Math.round((p.fraction || 0) * 100)}%. You can keep working.</span></div>`;
+  else if (!vis.installed) note = `<div class="info">${ICON.info}<span>The AI choices use the <strong>Image AI add-on</strong> (Cellpose-SAM and Trackastra, ${esc(vis.download || 'about 2.5 GB')}, downloaded once and kept on this Mac). ${S.st.remote_worker ? '' : 'If the Mac mini runs your analyses, install it there too. '}${wantsAI ? '<strong>Needed before the next analysis.</strong>' : ''}</span><button class="btn sm ${wantsAI ? 'primary' : ''}" id="ai-install">Install the Image AI add-on</button></div>`;
+  else note = `<p class="small muted" style="margin:0">Image AI add-on installed${vis.info && vis.info.device ? ` (runs on ${vis.info.device === 'mps' ? 'the Mac’s graphics chip' : esc(vis.info.device)})` : ''}. Changing a choice marks the results out of date; nothing re-runs until you start it.</p>`;
+  return `<section class="card" aria-labelledby="meth-h"><div class="card-head"><div><h2 id="meth-h">Analysis methods</h2><p>Built-in methods are fast and made for PIP-FUCCI. The AI methods can do better on dense or unusual images but take longer.</p></div></div>
+    <div class="methods">${rows}</div>${note}</section>`;
+}
+
+async function installAddon(id) {
+  try { await api('addon_install', { addon: id }); startPolling(); await refreshState(); render(); } catch (err) { fail(err); }
+}
+
 function settingsCard(e) {
   const s = e.settings, d = e.derived;
   const warns = (d.warnings || []).map((w) => `<div class="check">${ICON.warn}<span>${esc(w)}</span></div>`).join('');
@@ -431,8 +477,7 @@ function settingsCard(e) {
     ${setRow('max_gap_h', 'Max gap', 'Joins a track across frames where the cell was missed', s.max_gap_h, 'h', 0.5, `Closes gaps of up to ${d.max_gap_frames} frame${d.max_gap_frames === 1 ? '' : 's'}`)}
     ${setRow('colourless_h', 'Follow colourless cells for up to', 'Right after division neither reporter is on. Cells are followed through that stretch on phase contrast, for up to this long.', s.colourless_h, 'h', 1, `${d.colourless_frames} frames · shown grey as “Colourless”`)}
     ${setRow('smoothing_h', 'Phase smoothing window', 'Averages phase evidence over this time', s.smoothing_h, 'h', 0.5, `${d.smoothing_frames} frame${d.smoothing_frames === 1 ? '' : 's'}`)}
-    <div class="setrow"><div class="lbl"><span class="name">Segmentation</span><span>${S.st.cellpose ? 'Cellpose is installed and can be used instead.' : 'Built-in nuclear segmentation on red + green.'}</span></div>
-      ${S.st.cellpose ? `<select class="input" id="method" style="flex:0 0 160px"><option value="classic" ${s.method === 'classic' ? 'selected' : ''}>Built-in</option><option value="cellpose" ${s.method === 'cellpose' ? 'selected' : ''}>Cellpose</option></select>` : ''}
+    <div class="setrow"><div class="lbl"><span class="name">Segmentation</span><span>Built-in nuclear segmentation on red + green (choose Cellpose-SAM under Analysis methods).</span></div>
       <div class="range-row" style="flex:1 1 300px"><label for="sensitivity"><span>Sensitivity to dim cells</span><span class="mono muted">${sens}%</span></label>
         <input type="range" id="sensitivity" min="0" max="100" step="5" value="${sens}"><span class="small muted">Higher keeps dim cells at the G1/S and S/G2 transitions; too high picks up background.</span></div></div>
     <div class="info" style="margin:6px 0 12px">${ICON.info}<span><strong>Division detection: </strong>${esc(d.division_rule)}</span></div>
@@ -447,7 +492,7 @@ function renderExperiment() {
   main.innerHTML = header(1, 'Experiment setup', `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
       <div style="display:flex;flex-direction:column;gap:6px;min-width:280px"><label for="exp-name" class="small muted">Experiment name</label><input id="exp-name" class="input" value="${esc(s.experiment_name)}"></div>
       <button class="btn" id="btn-other">${ICON.folder} Open another folder…</button></div>`)
-    + runCard(e) + `<div class="grid2">${dataCard(e)}${plateCard(e)}</div>` + settingsCard(e)
+    + runCard(e) + `<div class="grid2">${dataCard(e)}${plateCard(e)}</div>` + methodsCard(e) + settingsCard(e)
     + `<p class="small muted">Settings, software versions and thresholds are saved with every output, so any figure can be traced back to how it was made.</p>`;
 
   const save = async (patch) => {
@@ -457,6 +502,11 @@ function renderExperiment() {
     } catch (err) { fail(err); }
   };
   $('#exp-name').onchange = (ev) => save({ experiment_name: ev.target.value });
+  $$('[data-method]').forEach((b) => b.onclick = () => {
+    if (b.disabled || b.getAttribute('aria-pressed') === 'true') return;
+    save({ [b.dataset.method]: b.dataset.v });
+  });
+  const ai = $('#ai-install'); if (ai) ai.onclick = () => installAddon('vision');
   $('#btn-other').onclick = chooseFolder;
   $('#btn-reveal').onclick = () => api('reveal', { path: e.summary.folder }).catch(fail);
   const run = $('#btn-run'); if (run) run.onclick = async () => { try { await api('run', {}); await refreshState(); render(); } catch (err) { fail(err); } };
@@ -611,6 +661,7 @@ function renderViewer() {
             <div class="stat" title="Area covered by all cells, from phase contrast"><span class="small muted">Confluence</span><span class="v" id="st-conf">–</span></div>
             <div class="stat" title="Separate objects in the confluence mask (touching cells form one colony)"><span class="small muted">Colonies</span><span class="v" id="st-col">–</span></div>
             <div class="stat"><span class="small muted">Mean colony area</span><span class="v" id="st-cola" style="font-size:18px">–</span></div>
+            <div class="stat" id="st-pc-box" hidden title="Cells outlined in phase contrast by Cellpose-SAM, with or without a reporter. ‘No colour’: cells with no green or red nucleus inside, such as cells that do not carry the reporter."><span class="small muted">Cells (phase) · no colour</span><span class="v" id="st-pc">–</span></div>
             <div class="stat"><span class="small muted">Tracks (all)</span><span class="v">${e.n_tracks.toLocaleString()}</span></div></div>
           <div style="border-top:1px solid #23282D;padding-top:12px;display:flex;flex-direction:column;gap:10px">
             <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><strong style="font-size:14px">Confluence mask</strong><span class="small muted">changes show on the image at once</span></div>
@@ -949,6 +1000,8 @@ function loadFrame() {
         d.textContent = st.detected; $('#st-cl').textContent = st.colourless; $('#st-conf').textContent = st.confluence == null ? '–' : st.confluence + '%';
         $('#st-col').textContent = st.colonies == null ? '–' : st.colonies;
         $('#st-cola').textContent = st.colony_area == null ? '–' : `${Math.round(st.colony_area).toLocaleString()} µm²`;
+        const pc = $('#st-pc-box');
+        if (pc) { pc.hidden = st.phase_cells == null; $('#st-pc').textContent = st.phase_cells == null ? '–' : `${st.phase_cells} · ${st.phase_nocolour}`; }
       }
     }).catch(() => {});
   }
@@ -2084,6 +2137,7 @@ async function openSettings() {
       <div class="setrow"><div class="lbl"><label for="p-workers">Processor cores for analysis</label><span>Images are segmented in parallel, each core using about 0.3 GB of memory. Auto uses all but one core, keeping 3 GB free for macOS and other apps. This Mac has ${p.cpus} core${p.cpus === 1 ? '' : 's'}${p.mem_gb ? ` and ${p.mem_gb} GB of memory` : ''}${p.auto_workers ? `, so Auto uses ${p.auto_workers}` : ''}. If the Mac becomes sluggish during an analysis, choose fewer.</span></div>
         <select class="input" id="p-workers" style="flex:0 0 150px"><option value="0" ${!p.workers ? 'selected' : ''}>Auto${p.auto_workers ? ` (${p.auto_workers})` : ''}</option>${cores.map((n) => `<option value="${n}" ${p.workers === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div></div>
     <div id="remote-set"></div>
+    <div id="addons-set"></div>
     <div class="info">${ICON.check}<span>Everything is saved automatically: settings, plate map, gates, track flags and results go to the “PIP-FUCCI results” folder next to the images as soon as they change. There is no Save button to forget.</span></div>
     <div class="kv small"><span class="muted">Version</span><span class="mono">${esc(S.st.version)}</span></div>`;
   $('#modal').hidden = false;
@@ -2097,10 +2151,29 @@ async function openSettings() {
   $('#p-workers').onchange = (ev) => save({ workers: parseInt(ev.target.value, 10) });
   $('#p-notify').onchange = (ev) => save({ notify: ev.target.checked });
   renderRemoteSettings();
+  renderAddonSettings();
   $('#p-now').onclick = async () => {
     $('#set-status').textContent = 'Checking…';
     try { await api('check_updates', {}); setTimeout(refreshUpdate, 1500); setTimeout(refreshUpdate, 5000); } catch (e) { fail(e); }
   };
+}
+
+function renderAddonSettings() {
+  const box = $('#addons-set');
+  if (!box) return;
+  const ad = S.st.addons || {};
+  const p = S.st.progress || {};
+  const items = Object.entries(ad.addons || {}).map(([id, a]) => {
+    const busy = p.running && p.job === 'addon' && p.experiment === a.title;
+    const st = a.installed ? `<span style="color:#7FD69B">installed</span>${a.info && a.info.installed ? ` ${esc(a.info.installed)}` : ''}` : busy ? `installing: ${esc(p.stage || '')} ${Math.round((p.fraction || 0) * 100)}%` : `not installed · ${esc(a.download)}`;
+    const btn = a.installed ? `<button class="btn sm" data-addon-rm="${id}">Remove</button>` : `<button class="btn sm" data-addon-in="${id}" ${!ad.supported || p.running ? 'disabled' : ''}>Install</button>`;
+    return `<div class="setrow"><div class="lbl"><span><strong style="color:var(--text)">${esc(a.title)}</strong></span><span>${esc(a.what)} · ${st}</span></div>${btn}</div>`;
+  }).join('');
+  box.innerHTML = `<h3>AI add-ons</h3><p class="small muted" style="margin:0 0 10px">Optional, downloaded once and kept in this Mac’s Application Support folder; Remove frees the space.${ad.supported ? '' : ' ' + esc(ad.why || '')}</p>${items}`;
+  $$('[data-addon-in]').forEach((b) => b.onclick = () => installAddon(b.dataset.addonIn).then(renderAddonSettings));
+  $$('[data-addon-rm]').forEach((b) => b.onclick = async () => {
+    try { S.st.addons = await api('addon_remove', { addon: b.dataset.addonRm }); renderAddonSettings(); } catch (err) { fail(err); }
+  });
 }
 
 function prettyCloud(path) {

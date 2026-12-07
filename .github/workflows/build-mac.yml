@@ -70,6 +70,13 @@ jobs:
             --only-binary pandas --only-binary pillow --only-binary imagecodecs \
             -r packaging/requirements-mac.txt
 
+      - name: Bundle uv (installs the optional AI add-ons on her Mac)
+        run: |
+          mkdir -p packaging/bin
+          cp "$(command -v uv)" packaging/bin/uv
+          packaging/bin/uv --version
+          file packaging/bin/uv
+
       - name: Record version and repository in the app
         run: printf 'GITHUB_REPO = "%s"\nBUILD_VERSION = "%s"\n' "$GITHUB_REPOSITORY" "${{ needs.version.outputs.version }}" > pipfucci/_build_info.py
 
@@ -92,6 +99,7 @@ jobs:
           grep -q "activity=True" <<<"$out"
           grep -q "usernotifications=yes" <<<"$out"
           grep -q "appkit=yes" <<<"$out"
+          grep -q "addons=ready" <<<"$out"
 
       - name: Check https works without the build machine's certificates (as on her Mac)
         env:

@@ -1,0 +1,32 @@
+name: AI add-ons on a Mac
+# Installs an optional AI add-on the way the app does (uv, its own Python) on an Apple Silicon Mac,
+# then runs it on a demo plate and compares with the built-in methods. Run by hand or by pushing a tag
+# ai-check-*.
+on:
+  workflow_dispatch:
+    inputs:
+      addon:
+        description: "vision, cellgemma or state"
+        default: "vision"
+  push:
+    tags: ["ai-check-*"]
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - run: pip install -r packaging/requirements-test.txt
+      - name: Install and run the add-on
+        env:
+          PIPFUCCI_SUPPORT_DIR: ${{ runner.temp }}/support
+        run: python tests/ai_check.py "${{ github.event.inputs.addon || 'vision' }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: addon-logs
+          path: ${{ runner.temp }}/support/addons/**/*.log

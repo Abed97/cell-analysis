@@ -269,7 +269,7 @@ def link_experiment(path: str) -> dict:
 
 
 def state() -> dict:
-    from .segment import cellpose_available
+    from . import addons
     from .updater import UPDATER, mark_healthy
 
     if not STATE.healthy:  # the window loaded and asked for state: this version works
@@ -284,7 +284,7 @@ def state() -> dict:
         "app": APP_NAME, "display_name": DISPLAY_NAME, "version": __version__, "repo": GITHUB_REPO, "platform": sys.platform,
         "native_dialogs": STATE.window is not None or sys.platform == "darwin",
         "remote_worker": _is_worker(),
-        "cellpose": cellpose_available(),
+        "addons": addons.status(),
         "experiment": experiment_state(STATE.exp),
         "progress": STATE.progress,
         "recent": STATE.recent(),
@@ -780,7 +780,7 @@ def start_remote_worker() -> None:
         if not p.get("running"):
             return None
         what = {"analysis": "an analysis", "remask": "new confluence masks", "remeasure": "measuring",
-                "retrack": "tracking", "remote": "an analysis from another Mac"}.get(p.get("job"), "an analysis")
+                "retrack": "tracking", "remote": "an analysis from another Mac", "addon": "installing an add-on"}.get(p.get("job"), "an analysis")
         if p.get("remote") and p.get("job") != "remote":
             return f"waiting for {p.get('where') or 'another Mac'}"
         return f"{what} of {p.get('experiment')}" if p.get("experiment") else what
@@ -1039,6 +1039,19 @@ def run_remeasure(here: bool = False):
                            here=here)
 
 
+def install_addon(addon: str) -> dict:
+    from . import addons
+
+    if addon not in addons.ADDONS:
+        raise ValueError("Unknown add-on.")
+    ok, why = addons.supported()
+    if not ok:
+        raise ValueError(why)
+    STATE.start_job("addon", lambda report: addons.install(addon, report, STATE.cancel),
+                    label=addons.ADDONS[addon]["title"])
+    return {"ok": True}
+
+
 def run_retrack():
     exp = need_results()
     from .updater import load_prefs
@@ -1218,6 +1231,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(send_diagnostics(b))
             if ep == "retrack":
                 return self._json(run_retrack())
+            if ep == "addon_install":
+                return self._json(install_addon(b.get("addon")))
+            if ep == "addon_remove":
+                from . import addons
+
+                if STATE.progress.get("running"):
+                    raise RuntimeError("Something is running; remove the add-on when it has finished.")
+                addons.remove(b.get("addon"))
+                return self._json(addons.status())
             if ep == "demo":
                 return self._json(make_demo_job())
             if ep == "cancel":

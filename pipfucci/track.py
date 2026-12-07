@@ -88,7 +88,7 @@ OCCUPIED_R = 0.6  # a coloured nucleus this close (in nucleus diameters) ends a 
 def track_movie(frames: np.ndarray, xy: np.ndarray, red: np.ndarray, green: np.ndarray,
                 area: np.ndarray, radius: float, max_gap: int, daughter_radius: float,
                 nucleus_px: float, min_cycle_frames: int = 4, colourless_frames: int = 0,
-                present=None, last_frame: int | None = None, follow=None) -> dict:
+                present=None, last_frame: int | None = None, follow=None, links=None) -> dict:
     """Return per-detection track ids, parent ids per track, per-track flags, and filled-in
     (colourless) positions.
 
@@ -99,6 +99,10 @@ def track_movie(frames: np.ndarray, xy: np.ndarray, red: np.ndarray, green: np.n
     follow(frame_from, frame_to, [(x_reg, y_reg), ...]) -> [(x_reg, y_reg, confirmed) or None, ...]: where
     each cell went in phase contrast (None: it left the field; confirmed False: no good match, so it stays
     and that frame counts as a miss). Without it a colourless cell is kept where it was last seen.
+    links: [(i, j), ...] detection-index pairs from another tracker (Trackastra): i is followed by j,
+    and a detection followed by two is a division. They replace the built-in frame-to-frame linking;
+    its divisions are kept when the colours agree, and gap closing, the built-in division rule (for
+    divisions it missed) and colourless stretches are still done here.
     """
     n = len(frames)
     out_tid = np.full(n, -1, dtype=np.int64)
@@ -133,13 +137,28 @@ def track_movie(frames: np.ndarray, xy: np.ndarray, red: np.ndarray, green: np.n
 
     nxt = np.full(n, -1, dtype=np.int64)
     prv = np.full(n, -1, dtype=np.int64)
-    for f0, f1 in pairs:
-        if f1 - f0 != 1:
-            continue
-        i0, i1 = by_frame[f0], by_frame[f1]
-        for a, b in link_frames(xy[i0], xy[i1], radius, feat[i0], feat[i1], w_int=W_COLOUR):
-            nxt[i0[a]] = i1[b]
-            prv[i1[b]] = i0[a]
+    div_pairs: list[tuple[int, int]] = []  # (parent detection, daughter detection) from links
+    if links is not None:
+        kids: dict[int, list[int]] = {}
+        for i, j in links:
+            i, j = int(i), int(j)
+            if 0 <= i < n and 0 <= j < n and frames[j] > frames[i]:
+                kids.setdefault(i, []).append(j)
+        for i, js in kids.items():
+            if len(js) == 1:
+                j = js[0]
+                if prv[j] == -1:
+                    nxt[i], prv[j] = j, i
+            else:  # a division: each daughter starts a track of its own
+                div_pairs += [(i, j) for j in sorted(js, key=lambda d: frames[d])[:2]]
+    else:
+        for f0, f1 in pairs:
+            if f1 - f0 != 1:
+                continue
+            i0, i1 = by_frame[f0], by_frame[f1]
+            for a, b in link_frames(xy[i0], xy[i1], radius, feat[i0], feat[i1], w_int=W_COLOUR):
+                nxt[i0[a]] = i1[b]
+                prv[i1[b]] = i0[a]
 
     # tracklets
     seg_of = np.full(n, -1, dtype=np.int64)
@@ -162,12 +181,16 @@ def track_movie(frames: np.ndarray, xy: np.ndarray, red: np.ndarray, green: np.n
         start_xy = np.array([xy[s[0]] for s in segs])
         tree = cKDTree(start_xy)
         cands = []
+        divided_at = {p for p, _ in div_pairs}
+        daughters_of = {d for _, d in div_pairs}
         for sid, s in enumerate(segs):
             fe = frames[s[-1]]
-            if fe >= last_frame:
+            if fe >= last_frame or s[-1] in divided_at:  # a dividing cell does not carry on
                 continue
             maxr = radius * np.sqrt(max_gap + 1)
             for tid in tree.query_ball_point(xy[s[-1]], r=maxr):
+                if segs[tid] and segs[tid][0] in daughters_of:
+                    continue
                 gap = starts[tid] - fe
                 if 2 <= gap <= max_gap + 1:
                     d2 = float(np.sum((xy[s[-1]] - start_xy[tid]) ** 2))
@@ -215,7 +238,17 @@ def track_movie(frames: np.ndarray, xy: np.ndarray, red: np.ndarray, green: np.n
         return [int(idx[k]) for k in trees[f].query_ball_point(point, r)]
 
     first_frame = int(uniq.min())
-    new_starts = [sid for sid, s in enumerate(segs) if frames[s[0]] > first_frame]
+    # PIP-FUCCI check on a division from links: the mother is red (G2/M) just before, and
+    # mCherry-Geminin drops at anaphase, so each daughter is clearly less red. On the synthetic data
+    # this took Trackastra's division calls from 77% to 95% right; the built-in rule below then adds
+    # the divisions Trackastra missed (same share found as the built-in tracker, 68%)
+    div_pairs = [(p_det, d_det) for p_det, d_det in div_pairs
+                 if rn[p_det] >= 0.15 and rn[d_det] <= 0.6 * rn[p_det] + 0.02]
+    for p_det, d_det in div_pairs:  # divisions from links
+        pid, did = int(seg_of[p_det]), int(seg_of[d_det])
+        if pid != did and segs[pid] and segs[did] and segs[did][0] == d_det:
+            parent[did] = pid
+    new_starts = [sid for sid, s in enumerate(segs) if frames[s[0]] > first_frame and sid not in parent]
     new_starts.sort(key=lambda sid: frames[segs[sid][0]])
     for sid in new_starts:
         if not segs[sid] or sid in parent:

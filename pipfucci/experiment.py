@@ -19,13 +19,14 @@ import numpy as np
 import pandas as pd
 
 from . import __version__
+from . import ai_passes
 from . import io_incucyte as io
 from . import phases as ph
 from .pipeline import measure_job, segment_chunk, threshold_job, track_job
 from .settings import Settings, default_conditions, load_json, save_json
 
-SEG_KEYS = {"channel_map", "nucleus_um", "pixel_um", "sensitivity", "method", "bg_radius_um"}
-TRACK_KEYS = {"interval_min", "max_speed_um_h", "max_gap_h", "colourless_h"}
+SEG_KEYS = {"channel_map", "nucleus_um", "pixel_um", "sensitivity", "method", "cells_method", "bg_radius_um"}
+TRACK_KEYS = {"interval_min", "max_speed_um_h", "max_gap_h", "colourless_h", "track_method"}
 MEASURE_KEYS = {"min_object_um2"}  # only the confluence / colony numbers: re-measured from saved masks
 MASK_KEYS = {"conf_sensitivity", "conf_bridge_um", "conf_adjust_um"}  # confluence masks: redrawn from the images
 CLASSIFY_KEYS = {"smoothing_h", "gate_green", "gate_red", "parental_well", "gate_mode", "gmm"}
@@ -46,7 +47,7 @@ RESERVE_GB = 3.0  # left for macOS, this window and other open apps
 def worker_gb(image_px: int | None = None, method: str = "classic") -> float:
     """Memory to plan per worker process: grows with image size; Cellpose needs much more."""
     scale = max(1.0, (image_px or STD_IMAGE_PX) / STD_IMAGE_PX)
-    return (2.0 if method == "cellpose" else WORKER_GB) * scale
+    return WORKER_GB * scale  # Cellpose runs in its own add-on process, not in the workers
 
 
 def worker_count(n_jobs: int = 10 ** 6, setting=None, per_worker_gb: float = WORKER_GB) -> int:
@@ -358,6 +359,8 @@ class Experiment:
             "min_cycle_frames": max(2, int(round(10.0 / s.interval_h))),
             "sensitivity": s.sensitivity,
             "method": s.method,
+            "cells_method": s.cells_method,
+            "track_method": s.track_method,
             "conf": s.mask_params(),
             "min_object_halfpx": s.min_object_um2 / (2 * s.pixel_um) ** 2,  # cell masks are stored at half size
             "halfpx_um2": (2 * s.pixel_um) ** 2,
@@ -422,16 +425,28 @@ class Experiment:
         t0 = time.time()
         state = {"done": 0}
 
+        span = {"base": 0.0}
+
         def report(stage):
             seg_frac = state["done"] / max(1, total)
             el = time.time() - t0
             # segmentation is ~90% of the work; tracking the rest
             eta = (el / seg_frac - el) / 0.9 if seg_frac > 0.02 else None
+            b = span["base"]
             progress(stage=stage, done=state["done"], total=total, unit="frames",
-                     fraction=min(0.02 + 0.88 * seg_frac, 0.99), eta_s=eta, workers=workers)
+                     fraction=min(b + (1 - b) * (0.02 + 0.88 * seg_frac), 0.99), eta_s=eta, workers=workers)
 
         workers = workers or worker_count(len(chunk_jobs), per_worker_gb=self.worker_gb())
+        ai_n, ai_c, ai_t = ai_passes.uses_ai(sd)
+        if ai_n or ai_c or ai_t:
+            ai_passes.require("vision")  # before any work, so she hears it at once
         try:
+            if ai_n or ai_c:
+                # Cellpose-SAM first (one model on the Mac's GPU); its share of the bar is 0..45%
+                ai_passes.segment_all(movie_info, sd, self.results_dir / "masks.new", lambda **kw: progress(
+                    **{**kw, "fraction": 0.45 * (kw.get("fraction") or 0), "workers": 1}), cancel)
+                t0 = time.time()
+                span["base"] = 0.45
             with WorkerPool(workers) as pool:
                 # one confluence threshold per field, from its first and middle frames
                 n_mov = len(movie_info)
@@ -459,18 +474,24 @@ class Experiment:
                 by_movie = {}
                 for r in seg_results:
                     by_movie.setdefault(r["movie"], []).append(r)
+                if ai_t:  # Trackastra between segmentation and tracking, one movie at a time
+                    b = span["base"] + (1 - span["base"]) * 0.9
+                    ai_passes.track_all(movie_info, sd, self.results_dir / "masks.new", lambda **kw: progress(
+                        **{**kw, "fraction": b + 0.06 * (kw.get("fraction") or 0), "workers": 1}), cancel)
                 track_jobs = []
                 for mv, parts in by_movie.items():
                     parts.sort(key=lambda r: r["frames"][0])
                     det = {k: np.concatenate([p["det"][k] for p in parts]) for k in parts[0]["det"]}
-                    steps, conf, sharp = {}, {}, {}
+                    steps, conf, sharp, cells = {}, {}, {}, {}
                     for p in parts:
                         steps.update(p["steps"])
                         conf.update(p["conf"])
                         sharp.update(p.get("focus") or {})
+                        cells.update(p.get("cells") or {})
                     info = movie_info[mv]
                     track_jobs.append({"movie": mv, "frames": info["frames"], "det": det, "steps": steps,
-                                       "conf": conf, "focus": sharp, "shape": parts[0]["shape"], "settings": sd,
+                                       "conf": conf, "focus": sharp, "cells": cells, "shape": parts[0]["shape"],
+                                       "settings": sd,
                                        "mask_dir": info["mask_dir"], "paths": info["paths"],
                                        "ranges": parts[0]["ranges"], "removed": self.patch_removals(movie_key(*mv))})
                 state["movies"] = 0
@@ -627,6 +648,10 @@ class Experiment:
                 "shifts": r["shifts"], "ranges": r["ranges"], "shape": r["shape"], "seconds": r["seconds"],
                 "focus": [None if v is None else round(float(v), 4) for v in (r.get("focus") or [])],
             }
+            cc = r.get("cells") or []
+            if any(v is not None for v in cc):  # cells outlined in phase contrast (Cellpose-SAM)
+                movies_meta[movie_key(well, fld)]["phase_cells"] = [None if v is None else int(v[0]) for v in cc]
+                movies_meta[movie_key(well, fld)]["phase_nocolour"] = [None if v is None else int(v[1]) for v in cc]
         cells = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
         cells = cells.sort_values(["well", "field", "tid", "frame"], kind="stable").reset_index(drop=True)
         self.cells = cells
@@ -666,19 +691,27 @@ class Experiment:
                 jobs.append({"movie": (well, int(fld)), "frames": frames, "det": det, "steps": steps,
                              "conf": dict(zip(frames, m["confluence"])), "shape": m["shape"], "settings": sd,
                              "focus": dict(zip(frames, m.get("focus") or [None] * len(frames))),
+                             "cells": {f: [a, b] for f, a, b in zip(frames, m.get("phase_cells") or [],
+                                                                    m.get("phase_nocolour") or []) if a is not None},
                              "mask_dir": str(self.results_dir / "masks" / movie_key(*mv)),
                              "paths": {f: dict(mf.files[mv][f]) for f in mf.frames(mv)}, "ranges": m["ranges"],
                              "removed": self.patch_removals(movie_key(*mv))})
         n = max(1, len(jobs))
         workers = workers or worker_count(n, per_worker_gb=self.worker_gb())
         state = {"n": 0}
+        if sd.get("track_method") == "trackastra":
+            info = {j["movie"]: {"frames": j["frames"], "paths": j["paths"], "mask_dir": j["mask_dir"]} for j in jobs}
+            ai_passes.track_all(info, sd, self.results_dir / "masks", lambda **kw: progress(
+                **{**kw, "fraction": 0.6 * (kw.get("fraction") or 0), "workers": 1}), cancel)
 
         def tracked():
             state["n"] += 1
+            lo = 0.6 if sd.get("track_method") == "trackastra" else 0.05
             progress(stage="Re-linking tracks", done=state["n"], total=n, unit="fields",
-                     fraction=0.05 + 0.9 * state["n"] / n, eta_s=None, workers=workers)
+                     fraction=lo + (0.95 - lo) * state["n"] / n, eta_s=None, workers=workers)
 
-        progress(stage="Re-linking tracks", done=0, total=n, unit="fields", fraction=0.05, eta_s=None, workers=workers)
+        progress(stage="Re-linking tracks", done=0, total=n, unit="fields",
+                 fraction=0.6 if sd.get("track_method") == "trackastra" else 0.05, eta_s=None, workers=workers)
         with WorkerPool(min(workers, n)) as pool:
             results = pool.map(track_job, jobs, cancel, on_frame=tracked)
         with self.lock:

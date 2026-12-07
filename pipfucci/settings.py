@@ -69,7 +69,9 @@ class Settings:
     bg_radius_um: float | None = None  # top-hat background radius; None = one nucleus diameter
     smoothing_h: float = 1.0
     sensitivity: float = 0.5  # segmentation: 0 = strict, 1 = picks up dim cells
-    method: str = "classic"  # "classic" or "cellpose"
+    method: str = "classic"  # nuclei: "classic" (built-in) or "cellpose" (Cellpose-SAM add-on)
+    cells_method: str = "classic"  # cells in phase contrast: "classic" (confluence mask) or "cellpose"
+    track_method: str = "classic"  # tracking: "classic" (built-in, PIP-FUCCI aware) or "trackastra"
     # channel group key -> "phase" | "green" | "red" | "ignore"
     channel_map: dict = field(default_factory=dict)
     conditions: list = field(default_factory=list)  # [{"id","name","color","dashed"}]
@@ -333,6 +335,10 @@ class Settings:
         self.linked = [str(p) for p in dict.fromkeys(self.linked) if isinstance(p, str) and p]
         if self.method not in ("classic", "cellpose"):
             self.method = "classic"
+        if self.cells_method not in ("classic", "cellpose"):
+            self.cells_method = "classic"
+        if self.track_method not in ("classic", "trackastra"):
+            self.track_method = "classic"
         if self.gate_mode not in ("lines", "clusters"):
             self.gate_mode = "clusters"
         if self.gmm is not None:

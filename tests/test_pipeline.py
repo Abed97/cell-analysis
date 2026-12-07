@@ -420,7 +420,7 @@ def test_worker_count_from_memory(monkeypatch):
     mac(8, 8)        # M1, 8 GB: was held to 4
     assert E.worker_count() == 7
     assert E.worker_count(per_worker_gb=E.worker_gb(2 * E.STD_IMAGE_PX)) == 4   # twice the pixels
-    assert E.worker_count(per_worker_gb=E.worker_gb(method="cellpose")) == 2
+    assert E.worker_gb(method="cellpose") == E.worker_gb()  # Cellpose runs in its add-on, not in the workers
     assert E.worker_count(3) == 3 and E.worker_count(setting=2) == 2
     mac(10, 16)      # M4 mini, 16 GB
     assert E.worker_count() == 9
@@ -845,3 +845,97 @@ def test_update_tracking_for_older_results(exp):
     assert exp.track_outdated()
     exp.retrack(workers=1)
     assert not exp.track_outdated() and exp.meta["run"]["track_version"] == ex.TRACK_VERSION
+
+
+@pytest.fixture
+def fake_vision(tmp_path, monkeypatch):
+    """The vision add-on as installed, but with a stand-in worker (no torch, no downloads)."""
+    from pipfucci import addons
+
+    monkeypatch.setenv("PIPFUCCI_SUPPORT_DIR", str(tmp_path / "support"))
+    d = addons.env_dir("vision")
+    (d / "env" / "bin").mkdir(parents=True)
+    (d / "env" / "bin" / "python").symlink_to(sys.executable)
+    (d / "installed.json").write_text('{"addon": "vision"}')
+    monkeypatch.setitem(addons.ADDONS["vision"], "worker", str(Path(__file__).parent / "fake_vision_worker.py"))
+    monkeypatch.setenv("PIPFUCCI_WORKERS", str(addons.WORKERS))
+    return addons
+
+
+def test_ai_methods_run_through_the_add_on(tmp_path, fake_vision):
+    folder = make_demo(tmp_path / "ai", wells={"B2": "slow"}, n_frames=8)
+    e = Experiment(folder)
+    e.update_settings({"method": "cellpose", "cells_method": "cellpose", "track_method": "trackastra"})
+    stages = []
+    e.run(workers=1, progress=lambda **kw: stages.append(kw.get("stage", "")))
+    assert any("Cellpose-SAM" in st for st in stages) and any("Trackastra" in st for st in stages)
+    m = next(iter(e.meta["movies"].values()))
+    mdir = e.results_dir / "masks" / next(iter(e.meta["movies"]))
+    assert (mdir / "ai" / f"n{m['frames'][0]}.npz").exists() and (mdir / "ai" / f"p{m['frames'][0]}.npz").exists()
+    assert (mdir / "trackastra.json").exists()
+    assert m["phase_cells"][0] > 0 and m["phase_nocolour"][0] is not None
+    assert len(e.cells) > 0 and e.cells["track"].nunique() < len(e.cells)  # linked into tracks
+    st = analysis.detection_stats(e, m["well"], m["field"], m["frames"][0])
+    assert st.get("phase_cells") == m["phase_cells"][0]
+    # re-tracking with Trackastra runs it again from the saved masks
+    (mdir / "trackastra.json").unlink()
+    e.retrack(workers=1)
+    assert (mdir / "trackastra.json").exists()
+
+
+def test_ai_method_without_the_add_on_says_so(tmp_path, monkeypatch):
+    monkeypatch.setenv("PIPFUCCI_SUPPORT_DIR", str(tmp_path / "support"))
+    folder = make_demo(tmp_path / "noai", wells={"B2": "slow"}, n_frames=4)
+    e = Experiment(folder)
+    e.update_settings({"track_method": "trackastra"})
+    with pytest.raises(Exception, match="not installed"):
+        e.run(workers=1)
+
+
+def test_links_replace_built_in_linking():
+    from pipfucci.track import track_movie
+
+    # two cells side by side for 4 frames; links say they swap places at frame 2 (as another tracker may)
+    frames = np.array([0, 0, 1, 1, 2, 2, 3, 3])
+    xy = np.array([[10, 10], [40, 10]] * 4, float)
+    red = np.zeros(8)
+    green = np.ones(8)
+    area = np.full(8, 100.0)
+    links = [(0, 2), (1, 3), (2, 5), (3, 4), (4, 6), (5, 7)]
+    tr = track_movie(frames, xy, red, green, area, 15, 1, 25, 10, links=links)
+    tid = tr["track_id"]
+    assert tid[0] == tid[2] == tid[5] == tid[7] and tid[1] == tid[3] == tid[4] == tid[6]
+    plain = track_movie(frames, xy, red, green, area, 15, 1, 25, 10)["track_id"]
+    assert plain[0] == plain[2] == plain[4] == plain[6]
+
+
+@pytest.mark.skipif(not __import__("shutil").which("uv"), reason="uv not installed")
+def test_addon_install_with_uv(tmp_path, monkeypatch):
+    """The real install path: uv gets Python, makes the environment, installs packages, and the
+    worker's warm-up runs in it."""
+    from pipfucci import addons
+
+    monkeypatch.setenv("PIPFUCCI_SUPPORT_DIR", str(tmp_path / "support"))
+    monkeypatch.setitem(addons.ADDONS, "tiny", {
+        "title": "Tiny", "what": "test", "packages": ["numpy", "scipy", "scikit-image"], "download": "small",
+        "disk_gb": 0.1, "worker": str(Path(__file__).parent / "fake_vision_worker.py")})
+    monkeypatch.setenv("PIPFUCCI_WORKERS", str(addons.WORKERS))
+    stages = []
+    try:
+        info = addons.install("tiny", lambda **kw: stages.append(kw.get("stage")))
+    except addons.AddonError as e:
+        if "Connect" in str(e) or "network" in str(e).lower() or "tunnel" in str(e).lower():
+            pytest.skip(f"no network for uv: {e}")
+        raise
+    assert info["device"] == "cpu" and addons.installed_info("tiny")
+    assert any("Downloading" in (st or "") or "Getting Python" in (st or "") for st in stages)
+    with addons.Worker("tiny") as w:
+        img = np.zeros((40, 40), np.float32)
+        img[10:20, 10:20] = 1
+        np.save(tmp_path / "i.npy", img)
+        r = w.call({"cmd": "segment", "input": str(tmp_path / "i.npy"), "output": str(tmp_path / "o.npy")})
+        assert r["n"] == 1 and np.load(tmp_path / "o.npy").max() == 1
+        with pytest.raises(addons.AddonError, match="unknown command"):
+            w.call({"cmd": "nope"})
+    addons.remove("tiny")
+    assert addons.installed_info("tiny") is None

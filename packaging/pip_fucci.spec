@@ -6,13 +6,14 @@ import sys
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
+UV = os.path.join(SPECPATH, "bin", "uv")  # copied here by CI
 sys.path.insert(0, ROOT)
 from pipfucci import __version__  # noqa: E402
 
 hidden = ["pipfucci." + m for m in ("app", "server", "experiment", "pipeline", "segment", "track", "phases",
                                      "analysis", "export", "render", "demo", "io_incucyte", "settings", "updater",
                                      "compare", "macos", "net", "annotate", "remote", "stats", "cache", "survival",
-                                     "focus", "learn")]
+                                     "focus", "learn", "addons", "ai_passes")]
 hidden += ["truststore", "certifi", "skimage.measure", "skimage.measure._find_contours"]
 for pkg in ("skimage.feature", "skimage.segmentation", "skimage.filters", "skimage.registration", "imagecodecs"):
     hidden += collect_submodules(pkg)
@@ -28,8 +29,11 @@ except Exception:
 a = Analysis(
     [os.path.join(ROOT, "run_app.py")],
     pathex=[ROOT],
-    datas=[(os.path.join(ROOT, "pipfucci", "web"), "pipfucci/web")] + collect_data_files("certifi"),
-    binaries=collect_dynamic_libs("imagecodecs"),  # LZW and other TIFF compressions from the Incucyte
+    datas=[(os.path.join(ROOT, "pipfucci", "web"), "pipfucci/web"),
+           # scripts that run inside the optional AI add-ons' own Python (not imported by the app)
+           (os.path.join(ROOT, "pipfucci", "addon_workers"), "pipfucci/addon_workers")] + collect_data_files("certifi"),
+    # LZW and other TIFF compressions from the Incucyte; uv installs the optional AI add-ons
+    binaries=collect_dynamic_libs("imagecodecs") + ([(UV, "bin")] if os.path.exists(UV) else []),
     hiddenimports=hidden,
     excludes=["tkinter", "matplotlib", "IPython", "pytest", "PyQt5", "PyQt6", "PySide2", "PySide6", "gi", "cellpose", "torch"],
     noarchive=False,

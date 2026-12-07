@@ -114,6 +114,12 @@ def selftest() -> int:
         js = urllib.request.urlopen(f"http://127.0.0.1:{port}/static/app.js", timeout=10).read()
         assert len(js) > 1000
         srv.shutdown()
+        from . import addons  # the optional AI add-ons can be installed from this copy
+
+        ok, why = addons.supported()
+        assert addons.uv_path() is not None, "uv is not bundled"
+        assert (addons.WORKERS / "vision_worker.py").exists() and (addons.WORKERS / "_proto.py").exists()
+        print(f"addons=ready uv={addons.uv_path()} supported={ok} {why}", flush=True)
     print("SELFTEST OK", flush=True)
     return 0
 
