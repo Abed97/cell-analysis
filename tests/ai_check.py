@@ -127,5 +127,46 @@ def hfprobe():
             say(q, "unavailable:", e)
 
 
+def cellgemma():
+    """Install CellGemma, then predict three drugs with known effects on A549: palbociclib (CDK4/6,
+    stops cells in G1), paclitaxel (tubulin, stops them in mitosis), hydroxyurea (stalls S phase)."""
+    from pipfucci import addons
+    from pipfucci import cellgemma as CG
+    from pipfucci import drugs as D
+
+    t = time.time()
+    last = {"s": None}
+
+    def rep(**kw):
+        st = kw.get("stage")
+        if st != last["s"] and not (st or "").startswith("Downloading CellGemma (8.6"):
+            last["s"] = st
+            say(f"  [{time.time() - t:6.0f}s] {st} {round(100 * (kw.get('fraction') or 0))}%")
+
+    say("RAM", round(addons.ram_gb(), 1), "GB; installing CellGemma ...")
+    info = addons.install("cellgemma", rep)
+    say("installed:", json.dumps(info), f"in {time.time() - t:.0f} s")
+    D.fetch_measured()
+    info_d = D.drug_info()
+    picks = []
+    for name in ("palbociclib", "paclitaxel", "hydroxyurea"):
+        r = info_d[info_d["name"].str.lower() == name].iloc[0]
+        picks.append({"name": r["name"], "smiles": r["smiles"], "moa": r["moa"], "target": r["target"],
+                      "phase": r["phase"], "why": r["why"], "left_pct": None, "lfc": None, "z": None,
+                      "dose_um": 2.5, "clinical": r["clinical"]})
+    res = {"model": "ACH-000681", "line": "A549", "goal": "stop", "goal_text": "x", "n": 3, "rows": picks}
+    t = time.time()
+    out = CG.predict_job(res, "ACH-000681", "stop", 3, rep, None)
+    for r in out["rows"]:
+        p = r["pred"]
+        say(f"{r['name']:12s} {p['call']:50s} G1/S {p['g1s']:+.3f} G2/M {p['g2m']:+.3f} tokens {p['tokens']} "
+            f"in {p['seconds']} s; CDKN1A {p['extra'].get('CDKN1A')}; up {p['up'][:8]}; down {p['down'][:8]}")
+    say(f"3 drugs in {time.time() - t:.0f} s")
+    log = addons.models_dir() / "cellgemma" / "llama-server.log"
+    say("llama-server log tail:", "\n".join(log.read_text().splitlines()[-12:]) if log.exists() else "-")
+    assert all(r["pred"]["tokens"] > 20 for r in out["rows"]), "CellGemma produced (almost) nothing"
+    say("CELLGEMMA OK")
+
+
 if __name__ == "__main__":
-    {"vision": vision, "drugs": drugs, "hfprobe": hfprobe}[sys.argv[1]]()
+    {"vision": vision, "drugs": drugs, "hfprobe": hfprobe, "cellgemma": cellgemma}[sys.argv[1]]()

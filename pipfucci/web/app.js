@@ -154,7 +154,8 @@ function startPolling(force = false) {
       if (p.error) toast((p.job === 'predict' ? 'Predicting failed: ' : 'Downloading the drug data failed: ') + p.error, { bad: true });
       else if (p.cancelled) toast('Cancelled.');
       else toast(p.job === 'predict' ? 'Predictions ready.' : 'Drug data downloaded.');
-      if (S.view === 'drugs') { if (p.job === 'predict') S.drugs.res = null; renderDrugs(); }
+      if (p.job === 'predict') { api('drug_result', {}).then((r) => { if (r && r.rows) S.drugs.res = r; if (S.view === 'drugs') renderDrugs(); }).catch(() => {}); return; }
+      if (S.view === 'drugs') renderDrugs();
       return;
     }
     if (p.job === 'addon') {
@@ -2288,17 +2289,17 @@ async function renderDrugs() {
   const sources = `<div class="choices3">
     <div class="choice static" aria-pressed="true"><span class="cname">Measured: PRISM screen</span><span class="cline">Real cells: how many of your line were left 5 days after each drug at 2.5 µM, against untreated. ${line && !line.prism ? '<strong>Not measured for this line.</strong>' : ''}</span></div>
     <div class="choice static" aria-pressed="${!!(D.res && D.res.rows.some((r) => r.pred))}"><span class="cname">Predicted: CellGemma <span class="aitag">AI</span></span><span class="cline">Google DeepMind’s model predicts how your line’s genes respond to each drug; the app reads the cell-cycle genes from it. About 1–2 min per drug on the Mac mini.</span>
-      ${cg ? (cg.installed ? `<button class="btn sm" id="dr-pred" ${!D.res || busy ? 'disabled' : ''}>Predict for the top 20</button>` : `<button class="btn sm" data-addon-in="cellgemma" ${busy || p.running ? 'disabled' : ''}>Install CellGemma (${esc(cg.download)})</button>`) : '<span class="small muted">Coming in the next update.</span>'}</div>
+      ${!cg ? '<span class="small muted">Coming in the next update.</span>' : !cg.can && !cg.installed ? `<span class="small muted">${esc(cg.why)}</span>` : cg.installed ? `<button class="btn sm" id="dr-pred" ${!line || busy || p.running ? 'disabled' : ''}>${line && !line.prism ? `Predict for 20 drugs known to act in ${D.goal === 'stop' ? 'any phase' : esc(D.goal)}` : 'Predict for the top 20'}</button>` : `<button class="btn sm" data-addon-in="cellgemma" ${p.running ? 'disabled' : ''}>Install CellGemma (${esc(cg.download)})</button>`}</div>
     <div class="choice static" aria-pressed="false"><span class="cname">Predicted: Arc State <span class="aitag">AI</span></span><span class="cline">Arc Institute’s virtual cell model. It needs single-cell RNA-seq of your untreated cells (an .h5ad file), which most labs do not have.</span>
       ${stt ? (stt.installed ? `<button class="btn sm" id="dr-state" ${!D.res || busy ? 'disabled' : ''}>Choose single-cell file…</button>` : `<button class="btn sm" data-addon-in="state" ${p.running ? 'disabled' : ''}>Install Arc State (${esc(stt.download)})</button>`) : '<span class="small muted">Coming in a later update.</span>'}</div></div>`;
   const res = D.res;
   const anyPred = res && res.rows.some((r) => r.pred);
   const table = !res ? '' : `<section class="card"><div class="card-head"><div><h2>${esc(res.goal_text)} · ${esc(res.line)}</h2>
-      <p>${res.n.toLocaleString()} drugs${res.goal !== 'stop' && D.only ? ` known to act in ${esc(res.goal)}` : ''}, strongest first${res.n > res.rows.length ? ` (top ${res.rows.length} shown)` : ''}. “Cells left” is after 5 days at 2.5 µM, against untreated; “vs other lines” below 0 means your line responds more than most.</p></div>
+      <p>${res.predicted_only ? `${res.rows.length} drugs known to act in ${res.goal === 'stop' ? 'the cycle' : esc(res.goal)}, ranked by how well CellGemma’s prediction fits your goal. PRISM did not measure this line.` : `${res.n.toLocaleString()} drugs${res.goal !== 'stop' && D.only ? ` known to act in ${esc(res.goal)}` : ''}, strongest first${res.n > res.rows.length ? ` (top ${res.rows.length} shown)` : ''}. “Cells left” is after 5 days at 2.5 µM, against untreated; “vs other lines” below 0 means your line responds more than most.`}</p></div>
       <button class="btn" id="dr-export">${ICON.down} Save as CSV</button></div>
     ${res.rows.length ? `<div class="tablewrap"><table class="tbl"><thead><tr><th>Drug</th><th>Mechanism</th><th>Known to stop cells in</th><th style="text-align:right">Cells left</th><th style="text-align:right">vs other lines</th>${anyPred ? '<th>Predicted (CellGemma)</th>' : ''}</tr></thead><tbody>
-      ${res.rows.map((r) => `<tr><td><strong>${esc(r.name)}</strong>${r.clinical ? `<div class="small muted">${esc(r.clinical)}</div>` : ''}</td><td class="small">${esc(r.moa || '–')}${r.target ? `<div class="muted">${esc(r.target.split(',').slice(0, 4).join(', '))}</div>` : ''}</td><td>${r.phase ? `<span class="ph-tag">${esc(r.phase)}</span> <span class="small muted">${esc(r.why)}</span>` : '<span class="muted">–</span>'}</td><td class="mono" style="text-align:right">${num(r.left_pct, 0)}%</td><td class="mono" style="text-align:right">${r.z == null ? '–' : num(r.z, 1)}</td>${anyPred ? `<td class="small">${r.pred ? esc(r.pred.call) + `<div class="muted">G1/S ${num(r.pred.g1s, 2)} · G2/M ${num(r.pred.g2m, 2)}</div>` : '<span class="muted">–</span>'}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">No drug in the screen is known to act in that phase. Choose “Stop or slow the cell cycle” to see every drug.</p>'}
-    <p class="small muted" style="margin:10px 0 0">Measured: ${esc(D.info.cite)} Viability at one dose, not the cell cycle itself: check the best ideas with PIP-FUCCI before relying on them.</p></section>`;
+      ${res.rows.map((r) => `<tr><td><strong>${esc(r.name)}</strong>${r.clinical ? `<div class="small muted">${esc(r.clinical)}</div>` : ''}</td><td class="small">${esc(r.moa || '–')}${r.target ? `<div class="muted">${esc(r.target.split(',').slice(0, 4).join(', '))}</div>` : ''}</td><td>${r.phase ? `<span class="ph-tag">${esc(r.phase)}</span> <span class="small muted">${esc(r.why)}</span>` : '<span class="muted">–</span>'}</td><td class="mono" style="text-align:right">${r.left_pct == null ? '–' : num(r.left_pct, 0) + '%'}</td><td class="mono" style="text-align:right">${r.z == null ? '–' : num(r.z, 1)}</td>${anyPred ? `<td class="small">${r.pred ? esc(r.pred.call) + `<div class="muted" title="Mean predicted change (log) of the G1/S and G2/M gene programs; top genes up: ${esc((r.pred.up || []).slice(0, 8).join(', '))}; down: ${esc((r.pred.down || []).slice(0, 8).join(', '))}">G1/S ${r.pred.g1s > 0 ? '+' : ''}${num(r.pred.g1s, 2)} · G2/M ${r.pred.g2m > 0 ? '+' : ''}${num(r.pred.g2m, 2)}</div>` : '<span class="muted">–</span>'}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">No drug in the screen is known to act in that phase. Choose “Stop or slow the cell cycle” to see every drug.</p>'}
+    <p class="small muted" style="margin:10px 0 0">Measured: ${esc(D.info.cite)} Viability at one dose, not the cell cycle itself: check the best ideas with PIP-FUCCI before relying on them.${res.pred_note ? ` Predicted: ${esc(res.pred_note)} CellGemma was trained on single-cell data; this line’s baseline is bulk RNA-seq, so read the predictions as rough.` : ''}</p></section>`;
   const opts = D.lines.map((l) => `<option value="${esc(l.name)} · ${esc(l.lineage || l.disease || '')}${l.prism ? '' : ' (no PRISM data)'}"></option>`).join('');
   main.innerHTML = header(6, 'Drug ideas') + intro + `<section class="card"><div class="methods">
       <div class="mrow"><div class="mlabel">Cell line</div><div><input class="input" id="dr-line" list="dr-lines" placeholder="Type to search, e.g. HeLa, A549, MCF7" value="${line ? esc(`${line.name} · ${line.lineage || line.disease || ''}${line.prism ? '' : ' (no PRISM data)'}`) : ''}" style="width:min(520px,100%)"><datalist id="dr-lines">${opts}</datalist>
@@ -2310,7 +2311,7 @@ async function renderDrugs() {
   const rerank = async () => {
     if (!D.model) return;
     const l = D.lines.find((x) => x.id === D.model);
-    if (l && !l.prism) { D.res = null; renderDrugs(); return; }
+    if (l && !l.prism) { if (!(D.res && D.res.predicted_only && D.res.model === D.model)) D.res = null; renderDrugs(); return; }
     try { D.res = await api('drug_rank', { model: D.model, goal: D.goal, only_phase: D.only }); renderDrugs(); } catch (err) { fail(err); }
   };
   $('#dr-line').onchange = (ev) => {
@@ -2323,7 +2324,7 @@ async function renderDrugs() {
   const only = $('#dr-only'); if (only) only.onchange = (ev) => { D.only = ev.target.checked; rerank(); };
   const ex = $('#dr-export'); if (ex) ex.onclick = async () => { try { const r = await api('drug_export', {}); toast('Saved: ' + r.path); } catch (err) { fail(err); } };
   $$('[data-addon-in]').forEach((b) => b.onclick = () => installAddon(b.dataset.addonIn));
-  const pr = $('#dr-pred'); if (pr) pr.onclick = async () => { try { await api('drug_predict', { n: 20 }); startPolling(); renderDrugs(); } catch (err) { fail(err); } };
+  const pr = $('#dr-pred'); if (pr) pr.onclick = async () => { try { await api('drug_predict', { model: D.model, goal: D.goal, n: 20 }); startPolling(); renderDrugs(); } catch (err) { fail(err); } };
   const c = $('#btn-cancel'); if (c) c.onclick = () => api('cancel', {});
   if (D.model && !D.res && line && line.prism) rerank();
 }

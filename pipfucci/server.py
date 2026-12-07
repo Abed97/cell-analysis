@@ -1045,7 +1045,7 @@ def install_addon(addon: str) -> dict:
 
     if addon not in addons.ADDONS:
         raise ValueError("Unknown add-on.")
-    ok, why = addons.supported()
+    ok, why = addons.supported(addon)
     if not ok:
         raise ValueError(why)
     STATE.start_job("addon", lambda report: addons.install(addon, report, STATE.cancel),
@@ -1260,6 +1260,20 @@ class Handler(BaseHTTPRequestHandler):
                             r["pred"] = preds[r["name"]]
                 STATE.drug_res = res
                 return self._json(res)
+            if ep == "drug_predict":
+                from . import cellgemma
+
+                model, goal = str(b.get("model") or (STATE.drug_res or {}).get("model")), str(b.get("goal", "stop"))
+                n = max(1, min(60, int(b.get("n", 20))))
+                res = STATE.drug_res if STATE.drug_res and STATE.drug_res.get("model") == model else None
+
+                def job(report):
+                    STATE.drug_res = cellgemma.predict_job(res, model, goal, n, report, STATE.cancel)
+
+                STATE.start_job("predict", job, label=f"CellGemma predictions")
+                return self._json({"ok": True})
+            if ep == "drug_result":
+                return self._json(STATE.drug_res or {})
             if ep == "drug_export":
                 from . import drugs
 

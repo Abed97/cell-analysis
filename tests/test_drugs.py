@@ -87,3 +87,72 @@ def test_export(data, tmp_path):
     p = D.export_csv(r, tmp_path / "out")
     text = p.read_text()
     assert "paclitaxel" in text and "towards G2/M" in text and "PRISM" in text
+
+
+def test_cellgemma_scoring():
+    from pipfucci import cellgemma as CG
+
+    assert CG.score({g: 0.3 for g in CG.G2M_GENES})["call"].startswith("towards G2/M")
+    both = CG.score({**{g: -0.2 for g in CG.S_GENES}, **{g: -0.2 for g in CG.G2M_GENES}})
+    assert both["call"].startswith("slows the cycle") and CG.fit(both, "G1") > 0 > CG.fit(both, "S") - 1
+    assert CG.score({})["call"].startswith("little change")
+    b = CG.baseline({"MCM5": 5.0, "ZERO": 0.0})
+    assert "ZERO" not in b and abs(b["MCM5"] - np.log1p(31 / 100)) < 1e-9
+
+
+def test_numpy_decoder_matches_the_card(tmp_path):
+    """The numpy ExpressionDecoder computes the model card's forward pass (BatchNorm, MLP, ELU-like)."""
+    sys.path.insert(0, str(Path(D.__file__).parent / "addon_workers"))
+    pytest.importorskip("safetensors")
+    from safetensors.numpy import save_file
+
+    import cellgemma_worker as W
+
+    rng = np.random.default_rng(1)
+    bn = {"weight": rng.random(13).astype(np.float32) + 0.5, "bias": rng.random(13).astype(np.float32),
+          "running_mean": rng.random(13).astype(np.float32), "running_var": rng.random(13).astype(np.float32) + 0.5,
+          "num_batches_tracked": np.array(3, dtype=np.int64)}
+    w = {f"bn0.{k}": v for k, v in bn.items()} | {f"mlp.0.{k}": v for k, v in bn.items()}
+    dims = [13, 32, 32, 32, 1]
+    for n, (a, b) in enumerate(zip(dims[:-1], dims[1:])):
+        w[f"mlp.{1 + 2 * n}.weight"] = rng.normal(0, 0.3, (b, a)).astype(np.float32)
+        w[f"mlp.{1 + 2 * n}.bias"] = rng.normal(0, 0.1, b).astype(np.float32)
+    save_file(w, str(tmp_path / "model.safetensors"))
+    (tmp_path / "mean_delta_global.json").write_text('{"a": 0.1}')
+    (tmp_path / "genes.json").write_text('["A"]')
+    dec = W.Decoder(str(tmp_path))
+    feats = rng.random((5, 12))
+    ctrl = rng.random(5) + 0.1
+    x = np.concatenate([feats, ctrl[:, None]], axis=1)
+    x = (x - bn["running_mean"]) / np.sqrt(bn["running_var"] + 1e-5) * bn["weight"] + bn["bias"]
+    for n in range(4):
+        x = x @ w[f"mlp.{1 + 2 * n}.weight"].T + w[f"mlp.{1 + 2 * n}.bias"]
+        if n < 3:
+            x = np.maximum(x, 0)
+    c = ctrl[:, None] - np.where(x >= 0, 1e-6, -1e-6)
+    want = (np.where(x > 0, x, c * (np.exp(np.minimum(x / c, 88)) - 1)) + 1e-6).ravel()
+    np.testing.assert_allclose(dec(feats, ctrl), want, rtol=1e-6)
+
+
+def test_predictions_through_the_add_on(data, tmp_path, monkeypatch):
+    from pipfucci import addons
+    from pipfucci import cellgemma as CG
+
+    d = addons.env_dir("cellgemma")
+    (d / "env" / "bin").mkdir(parents=True)
+    (d / "env" / "bin" / "python").symlink_to(sys.executable)
+    (d / "installed.json").write_text('{"addon": "cellgemma"}')
+    monkeypatch.setitem(addons.ADDONS["cellgemma"], "worker", str(Path(__file__).parent / "fake_cellgemma_worker.py"))
+    monkeypatch.setenv("PIPFUCCI_WORKERS", str(addons.WORKERS))
+    (D.data_dir() / "expression").mkdir()
+    (D.data_dir() / "expression" / "ACH-000681.json").write_text(json.dumps({"MCM5": 6.0, "CDK1": 5.0}))
+    (D.data_dir() / "expression" / "ACH-001086.json").write_text(json.dumps({"MCM5": 6.0, "CDK1": 5.0}))
+    res = D.rank("ACH-000681", "stop")
+    out = CG.predict_job(res, "ACH-000681", "stop", 3, lambda **kw: None, None)
+    pac = next(r for r in out["rows"] if r["name"] == "paclitaxel")
+    assert pac["pred"]["call"].startswith("towards G2/M") and pac["left_pct"] == pytest.approx(12.5)
+    # HeLa is not in the screen: the drugs known to act in G2/M are predicted and ranked by fit
+    out = CG.predict_job(None, "ACH-001086", "G2/M", 5, lambda **kw: None, None)
+    assert out["predicted_only"] and out["rows"][0]["name"] == "paclitaxel"
+    assert all(r["left_pct"] is None for r in out["rows"])
+    json.dumps(out, allow_nan=False)

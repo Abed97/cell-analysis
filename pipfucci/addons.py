@@ -36,11 +36,11 @@ ADDONS: dict[str, dict] = {
     },
     "cellgemma": {
         "title": "CellGemma: predicted drug responses",
-        "what": "Google DeepMind's model of how a cell's genes respond to a drug (4-bit version for Macs).",
-        "packages": ["mlx>=0.29", "mlx-lm>=0.28", "huggingface_hub>=0.30", "truststore", "certifi"],
+        "what": "Google DeepMind's model of how a cell's genes respond to a drug (8-bit, run by llama.cpp).",
+        "packages": ["numpy", "safetensors", "truststore", "certifi"],
         "worker": "cellgemma_worker.py",
-        "download": "about 6 GB",
-        "disk_gb": 7.0,
+        "download": "about 9 GB",
+        "disk_gb": 10.0,
         "ram_gb": 16,
     },
     "state": {
@@ -85,12 +85,23 @@ def models_dir() -> Path:
     return d
 
 
-def supported() -> tuple[bool, str]:
+def ram_gb() -> float:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2 ** 30
+    except (ValueError, OSError, AttributeError):
+        return 0.0
+
+
+def supported(addon: str | None = None) -> tuple[bool, str]:
     """Add-ons need an Apple Silicon Mac (or, for testing, Linux). Intel Macs have no current PyTorch."""
     if sys.platform == "darwin" and platform.machine() != "arm64":
         return False, "AI add-ons need a Mac with Apple silicon (M1 or later); this Mac has an Intel processor."
     if uv_path() is None:
         return False, "This copy of the app has no installer for add-ons; update the app first."
+    need = ADDONS.get(addon or "", {}).get("ram_gb")
+    if need and 0 < ram_gb() < need - 1:
+        return False, (f"{ADDONS[addon]['title']} needs a Mac with at least {need} GB of memory; this one has "
+                       f"{ram_gb():.0f} GB. Install it on the Mac mini and run predictions there.")
     return True, ""
 
 
@@ -166,8 +177,10 @@ def status() -> dict:
         if not (WORKERS / a["worker"]).exists():
             continue  # not in this version of the app yet
         info = installed_info(k)
+        ok_k, why_k = supported(k)
         out["addons"][k] = {"title": a["title"], "what": a["what"], "download": a["download"],
-                            "installed": info is not None, "info": info, "ram_gb": a.get("ram_gb")}
+                            "installed": info is not None, "info": info, "ram_gb": a.get("ram_gb"),
+                            "can": ok_k, "why": why_k}
     return out
 
 
@@ -222,7 +235,7 @@ def install(addon: str, report=None, cancel=None) -> dict:
     report = report or (lambda **kw: None)
     if addon not in ADDONS:
         raise AddonError(f"Unknown add-on {addon}")
-    ok, why = supported()
+    ok, why = supported(addon)
     if not ok:
         raise AddonError(why)
     a = ADDONS[addon]
