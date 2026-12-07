@@ -96,5 +96,36 @@ def drugs():
     say("DRUG DATA OK")
 
 
+def hfprobe():
+    """Print what the CellGemma integration needs to match exactly: the model card's usage code and the
+    decoder files (sizes, config, the start of mean_delta_global.json)."""
+    import urllib.request
+
+    def get(u, n=None):
+        with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mitosight-ci"}), timeout=60) as r:
+            return r.read(n) if n else r.read()
+
+    base = "https://huggingface.co/google/cellgemma-e4b"
+    readme = get(base + "/raw/main/README.md").decode()
+    a = readme.find("Getting Started")
+    say("README (usage section):\n" + readme[a:a + 16000])
+    for path in ("", "decoders", "decoders/tahoe"):
+        tree = json.loads(get(f"https://huggingface.co/api/models/google/cellgemma-e4b/tree/main/{path}"))
+        say(f"tree {path or '/'}:", [(t["path"], t.get("size")) for t in tree])
+    say("tahoe config:", get(base + "/raw/main/decoders/tahoe/config.json")[:3000].decode(errors="replace"))
+    md = get(base + "/resolve/main/decoders/tahoe/mean_delta_global.json", 1500)
+    say("mean_delta_global head:", md.decode(errors="replace"))
+    say("generation_config:", get(base + "/raw/main/generation_config.json").decode())
+    say("tokenizer_config:", get(base + "/raw/main/tokenizer_config.json").decode())
+    for q in ("pratikgx/cellgemma-e4b-MLX-4bit", "tenzro/cellgemma-e4b-gguf"):
+        try:
+            tree = json.loads(get(f"https://huggingface.co/api/models/{q}/tree/main"))
+            say(f"{q}:", [(t["path"], t.get("size")) for t in tree])
+            card = get(f"https://huggingface.co/{q}/raw/main/README.md").decode()
+            say(card[:2500])
+        except Exception as e:  # noqa: BLE001
+            say(q, "unavailable:", e)
+
+
 if __name__ == "__main__":
-    {"vision": vision, "drugs": drugs}[sys.argv[1]]()
+    {"vision": vision, "drugs": drugs, "hfprobe": hfprobe}[sys.argv[1]]()

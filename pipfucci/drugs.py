@@ -232,10 +232,20 @@ def rank(model_id: str, goal: str, only_phase: bool = True, limit: int = 150) ->
     df = df[~df["name"].str.lower().duplicated()]
     n_all = len(df)
     df = df.head(limit)
-    rows = [{"name": r["name"], "moa": r["moa"], "target": r["target"], "phase": r["phase"],
-             "why": r["why"], "left_pct": float(r["left_pct"]), "lfc": round(float(r["lfc"]), 3),
-             "z": None if not np.isfinite(r["z"]) else float(r["z"]), "dose_um": float(r["dose_um"]) if np.isfinite(r["dose_um"]) else None,
-             "smiles": r["smiles"], "clinical": r["clinical"]} for _, r in df.iterrows()]
+    def txt(v):
+        return v if isinstance(v, str) and v != "NA" else ""
+
+    def fin(v, nd=None):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return (round(v, nd) if nd is not None else v) if np.isfinite(v) else None
+
+    rows = [{"name": txt(r["name"]), "moa": txt(r["moa"]), "target": txt(r["target"]),
+             "phase": txt(r["phase"]) or None, "why": txt(r["why"]), "left_pct": fin(r["left_pct"], 1),
+             "lfc": fin(r["lfc"], 3), "z": fin(r["z"], 2), "dose_um": fin(r["dose_um"], 2),
+             "smiles": txt(r["smiles"]), "clinical": txt(r["clinical"])} for _, r in df.iterrows()]
     m = models()
     meta = m[m["id"] == model_id]
     return {"model": model_id, "line": meta["name"].iloc[0] if len(meta) else model_id, "goal": goal,

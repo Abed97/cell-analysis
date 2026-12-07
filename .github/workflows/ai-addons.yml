@@ -44,3 +44,6 @@ jobs:
         env:
           PIPFUCCI_SUPPORT_DIR: ${{ runner.temp }}/support
         run: python tests/ai_check.py drugs
+      - name: What CellGemma needs (model card, decoders)
+        if: always()
+        run: python tests/ai_check.py hfprobe

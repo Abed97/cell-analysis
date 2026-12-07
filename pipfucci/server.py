@@ -67,6 +67,7 @@ class AppState:
         self.exp = None
         self.window = None  # pywebview window, when running as an app
         self.job = None
+        self.drug_res = None  # the last drug ranking (Drug ideas page), with any predictions made for it
         self.progress = {"running": False}
         self.cancel = threading.Event()
         self.lock = threading.RLock()
@@ -1150,6 +1151,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(cached(ep, q))
             if ep == "km":  # with save: the table as CSV next to the figures
                 return self._json(save_km(q))
+            if ep == "drugs":
+                from . import addons, drugs
+
+                return self._json({"have_measured": drugs.have_measured(), "goals": drugs.GOALS, "cite": drugs.CITE,
+                                   "last": STATE.drug_res and {k: STATE.drug_res[k] for k in ("model", "goal")}})
+            if ep == "drug_lines":
+                from . import drugs
+
+                m = drugs.models()
+                return self._json({"lines": [{"id": r.id, "name": r.name, "lineage": r.lineage, "disease": r.disease,
+                                              "prism": bool(r.prism)} for r in m.itertuples()]})
             if ep == "stats":
                 exp = need_results()
                 return self._json(analysis.detection_stats(exp, q["well"], int(q["field"]), int(q["frame"])))
@@ -1231,6 +1243,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(send_diagnostics(b))
             if ep == "retrack":
                 return self._json(run_retrack())
+            if ep == "drug_data":
+                from . import drugs
+
+                STATE.start_job("drugdata", lambda report: drugs.fetch_measured(report, STATE.cancel), label="Drug data")
+                return self._json({"ok": True})
+            if ep == "drug_rank":
+                from . import drugs
+
+                res = drugs.rank(str(b.get("model")), str(b.get("goal", "stop")), bool(b.get("only_phase", True)))
+                prev = STATE.drug_res or {}
+                if prev.get("model") == res["model"]:  # keep predictions already made for this line
+                    preds = {r["name"]: r.get("pred") for r in prev.get("rows", []) if r.get("pred")}
+                    for r in res["rows"]:
+                        if r["name"] in preds:
+                            r["pred"] = preds[r["name"]]
+                STATE.drug_res = res
+                return self._json(res)
+            if ep == "drug_export":
+                from . import drugs
+
+                if not STATE.drug_res:
+                    raise ValueError("Rank drugs first.")
+                folder = (STATE.exp.results_dir / "Drug ideas") if STATE.exp is not None else \
+                    (Path.home() / "Documents" / "Mitosight drug ideas")
+                p = drugs.export_csv(STATE.drug_res, folder)
+                return self._json({"path": str(p)})
             if ep == "addon_install":
                 return self._json(install_addon(b.get("addon")))
             if ep == "addon_remove":
