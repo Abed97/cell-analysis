@@ -117,6 +117,17 @@ def hfprobe():
     say("mean_delta_global head:", md.decode(errors="replace"))
     say("generation_config:", get(base + "/raw/main/generation_config.json").decode())
     say("tokenizer_config:", get(base + "/raw/main/tokenizer_config.json").decode())
+    try:  # Arc State's Tahoe model: what inference needs
+        for repo in ("arcinstitute/ST-HVG-Tahoe", "arcinstitute/ST-Tahoe"):
+            tree = json.loads(get(f"https://huggingface.co/api/models/{repo}/tree/main"))
+            say(f"{repo}:", [(t["path"], t.get("size")) for t in tree])
+            for f in ("README.md", "config.yaml"):
+                if any(t["path"] == f for t in tree):
+                    say(f"--- {repo}/{f}:\n" + get(f"https://huggingface.co/{repo}/raw/main/{f}").decode()[:6000])
+    except Exception as e:  # noqa: BLE001
+        say("state probe failed:", e)
+    rel = json.loads(get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"))
+    say("llama.cpp latest:", rel["tag_name"], [a["name"] for a in rel["assets"] if "macos" in a["name"] or "ubuntu-x64" in a["name"]])
     for q in ("pratikgx/cellgemma-e4b-MLX-4bit", "tenzro/cellgemma-e4b-gguf"):
         try:
             tree = json.loads(get(f"https://huggingface.co/api/models/{q}/tree/main"))

@@ -10,8 +10,10 @@ on:
         default: "vision"
   push:
     branches: ["ai-*"]
+# On pushes, the long jobs run only when the commit message asks: [vision], [cellgemma], [state].
 jobs:
   check:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[vision]')
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -49,6 +51,7 @@ jobs:
         run: python tests/ai_check.py hfprobe
 
   cellgemma:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[cellgemma]')
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
