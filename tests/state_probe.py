@@ -13,8 +13,8 @@ import numpy as np
 import scipy.sparse as sp
 
 BASE = "https://huggingface.co/datasets/arcinstitute/State-Tahoe-Filtered/resolve/main/"
-FILES = [f"c{i}.h5ad" for i in range(0, 50, 3)]
-ROWS = int(sys.argv[1]) if len(sys.argv) > 1 else 800
+FILES = [f"c{i}.h5ad" for i in range(50)]
+ROWS = int(sys.argv[1]) if len(sys.argv) > 1 else 600
 
 mats, hvs, genes = [], [], None
 for f in FILES:
@@ -37,23 +37,19 @@ L.data = np.log1p(L.data)
 ln = np.sqrt(np.asarray(L.multiply(L).sum(0)).ravel()) + 1e-9
 hn = np.linalg.norm(H, axis=0) + 1e-9
 sim = np.asarray((L.T @ H)).T / hn[:, None] / ln[None, :]  # 2000 x genes
-idx = sim.argmax(1)
+order = np.argsort(-sim, axis=1)[:, :3]
+idx = order[:, 0].copy()
 score = sim[np.arange(len(idx)), idx]
 strong = score > 0.9999
-print("cells", H.shape[0], "strong", int(strong.sum()), "of", len(idx), "unique", len(set(idx[strong].tolist())),
-      "strong increasing", bool(np.all(np.diff(idx[strong]) > 0)), "zero columns in H", int((hn < 1e-6).sum()))
-# HVG order follows the gene order (scanpy keeps it), so a weak column lies between its strong neighbours.
-fixed = idx.copy()
-amb = []
-for j in np.where(~strong)[0]:
-    lo = max([idx[k] for k in range(j) if strong[k]], default=-1)
-    hi = min([idx[k] for k in range(j + 1, len(idx)) if strong[k]], default=len(genes))
-    gap = np.arange(lo + 1, hi)
-    if len(gap):
-        fixed[j] = gap[np.argmax(sim[j, gap])]
-    amb.append((int(j), int(len(gap)), float(np.round(sim[j, fixed[j]], 4))))
-print("weak columns (col, genes in gap, cos):", amb[:40])
-H0 = (hn < 1e-6)
+# identical columns (ties): give each HVG column its own gene, keeping the gene order
+for j in range(1, len(idx)):
+    if strong[j] and strong[j - 1] and idx[j] == idx[j - 1]:
+        alt = [g for g in order[j] if g != idx[j - 1] and sim[j, g] > 0.9999]
+        if alt:
+            idx[j] = alt[0]
+bad = [(int(j), int(idx[j - 1]), int(idx[j])) for j in range(1, len(idx)) if strong[j] and strong[j - 1] and idx[j] <= idx[j - 1]]
+print("cells", H.shape[0], "strong", int(strong.sum()), "unique", len(set(idx[strong].tolist())), "out of order", bad[:20],
+      "zero columns in H", int((hn < 1e-6).sum()))
 print("max abs diff on strong:", float(np.abs(np.asarray(L[:, idx[strong]].todense()) - H[:, strong]).max()))
-print("HVG_JSON", json.dumps({"genes": genes[fixed].tolist(), "strong": strong.tolist(),
-                              "gap": [a[1] for a in amb], "weak_cols": [a[0] for a in amb]}))
+names = [str(genes[i]) if ok else None for i, ok in zip(idx, strong)]
+print("HVG_JSON", json.dumps({"target_sum": 4000, "genes": names, "index": [int(i) if ok else None for i, ok in zip(idx, strong)]}))
