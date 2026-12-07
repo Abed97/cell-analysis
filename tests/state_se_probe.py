@@ -54,6 +54,22 @@ G2M = ("HMGB2 CDK1 NUSAP1 UBE2C BIRC5 TPX2 TOP2A NDC80 CKS2 NUF2 CKS1B MKI67 TMP
        "CENPA").split()
 genes_cc = [g for g in S + G2M if g in pe]
 print("cell-cycle genes with protein embeddings", len(genes_cc), "of", len(S + G2M))
+print("loss", cfg.loss.get("name"), "output_dim", cfg.model.output_dim, "emsize", cfg.model.emsize)
+
+
+@torch.no_grad()
+def decode(emb, genes, rd=4.0, bs=64):
+    """SE-600M's gene decoder on embeddings laid out like obsm X_state: [cell (2048), dataset (10)]."""
+    ge = model.gene_embedding_layer(torch.stack([pe[g] for g in genes]).float())
+    out = []
+    for i in range(0, len(emb), bs):
+        e = torch.as_tensor(emb[i:i + bs], dtype=torch.float32)
+        cell, ds = e[:, :-model.z_dim_ds], e[:, -model.z_dim_ds:]
+        merged = StateEmbeddingModel.resize_batch(cell, ge, task_counts=torch.full((len(e),), rd), ds_emb=ds)
+        out.append(model.binary_decoder(merged).squeeze(-1).numpy())
+    return np.vstack(out)
+
+
 BASE = "https://huggingface.co/datasets/arcinstitute/State-Tahoe-Filtered/resolve/main/"
 ROWS = int(sys.argv[1]) if len(sys.argv) > 1 else 600
 meas, dec, grp = [], [], []
@@ -72,8 +88,7 @@ for k, f in enumerate([f"c{i}.h5ad" for i in range(0, 50, 5)]):
         first.setdefault(g, i)
     cols = [first[g] for g in genes_cc]
     meas.append(np.log1p(np.asarray(X[:, cols].todense())))
-    a = ad.AnnData(np.zeros((ROWS, 1), np.float32), obsm={"X_state": emb})
-    out = np.vstack([np.atleast_2d(b) for b in inf.decode_from_adata(a, genes_cc, "X_state", batch_size=64)])
+    out = decode(emb, genes_cc)
     dec.append(out)
     grp += [k] * ROWS
     print(f, "decoded", out.shape, flush=True)
