@@ -66,5 +66,35 @@ def vision():
     say("AI CHECK OK")
 
 
+def drugs():
+    """Download the measured drug data the way the app does and rank drugs for A549 (ACH-000681)."""
+    from pipfucci import drugs as D
+
+    t = time.time()
+    D.fetch_measured(lambda **kw: None)
+    say(f"downloaded in {time.time() - t:.0f} s:", {n: (D.data_dir() / n).stat().st_size for _, n, _ in D.FILES.values()})
+    for k, (_, name, _) in D.FILES.items():
+        with open(D.data_dir() / name) as fh:
+            head = fh.readline()[:300].strip()
+            row = fh.readline()[:300].strip()
+        say(f"{k}: {head}\n     {row}")
+    m = D.models()
+    say("cell lines:", len(m), "with PRISM data:", int(m["prism"].sum()))
+    say(m[m["name"].str.contains("A549|HeLa|MCF7|U2OS|RPE", case=False)].head(12).to_string())
+    info = D.drug_info()
+    say("drugs:", len(info), "with a known arrest phase:", info["phase"].value_counts(dropna=True).to_dict())
+    for goal in D.GOALS:
+        r = D.rank("ACH-000681", goal, limit=6)
+        say(f"\nA549 · {r['goal_text']} ({r['n']} drugs):")
+        for x in r["rows"]:
+            say(f"   {x['name'][:28]:28s} {x['left_pct']:6.1f}% left  z={x['z']}  {x['phase'] or '-':5s} {x['moa'][:40]}")
+    t = time.time()
+    e = D.expression_row("ACH-000681", report=None)
+    top = sorted(e, key=e.get, reverse=True)[:12]
+    say(f"\nexpression of A549: {len(e)} genes in {time.time() - t:.0f} s; top: {top}")
+    assert len(e) > 15000 and m["prism"].sum() > 400
+    say("DRUG DATA OK")
+
+
 if __name__ == "__main__":
-    {"vision": vision}[sys.argv[1]]()
+    {"vision": vision, "drugs": drugs}[sys.argv[1]]()
