@@ -437,10 +437,10 @@ function setRow(id, label, hint, value, unit, step, derived, placeholder = '') {
 const METHODS = [
   ['method', 'Nuclei (green and red)', [
     ['classic', 'Built-in', 'Fast and tuned for PIP-FUCCI. Nuclei that touch in dense colonies can be merged into one.'],
-    ['cellpose', 'Cellpose-SAM', 'AI that separates touching nuclei better. About 1–3 s per image on the Mac mini, several times slower on the MacBook.']]],
+    ['cellpose', 'Cellpose-SAM', 'AI that separates touching nuclei better. Slow: SPEED; a stopped run picks up where it was.']]],
   ['cells_method', 'Cells in phase contrast', [
     ['classic', 'Built-in', 'Turns the phase image into a covered area (confluence). It does not tell single cells apart.'],
-    ['cellpose', 'Cellpose-SAM', 'AI that outlines every cell, with or without a reporter: confluence from real cells, and a count of cells that have no colour at all.']]],
+    ['cellpose', 'Cellpose-SAM', 'AI that outlines every cell, with or without a reporter: confluence from real cells, and a count of cells that have no colour at all. Slow: SPEED.']]],
   ['track_method', 'Tracking', [
     ['classic', 'Built-in', 'Follows cells using the PIP-FUCCI colours and calls divisions from them. Fast.'],
     ['trackastra', 'Trackastra', 'AI trained on many live-cell movies follows the cells; a division counts when the colours agree. About a minute more per field.']]],
@@ -453,7 +453,13 @@ function methodsCard(e) {
   const p = S.st.progress || {};
   const installing = p.running && p.job === 'addon';
   const wantsAI = METHODS.some(([f]) => AI_VALUES.has(s[f]));
-  const rows = METHODS.map(([field, label, opts]) => `<div class="mrow"><div class="mlabel">${esc(label)}</div><div class="choices" role="radiogroup" aria-label="${esc(label)}">${opts.map(([v, name, line]) => {
+  // Cellpose-SAM speed: measured on this Mac when the add-on was installed (a 512 x 512 image), scaled to an
+  // Incucyte image (1408 x 1040, about 5.6 times the area); before that, the range seen on Apple silicon.
+  const bench = vis.info && vis.info.bench_s_512;
+  const speed = bench ? `about ${Math.max(1, Math.round(bench * 5.6))} s per Incucyte image on this Mac (measured), so a big plate can take a night`
+    : 'roughly 10–40 s per Incucyte image on Apple silicon, so a big plate can take a night';
+  const rows = METHODS.map(([field, label, opts]) => `<div class="mrow"><div class="mlabel">${esc(label)}</div><div class="choices" role="radiogroup" aria-label="${esc(label)}">${opts.map(([v, name, line0]) => {
+    const line = line0.replace('SPEED', speed);
     const ai = AI_VALUES.has(v);
     const off = ai && !ad.supported;
     return `<button type="button" class="choice" role="radio" data-method="${field}" data-v="${v}" aria-pressed="${s[field] === v}" aria-checked="${s[field] === v}" ${off ? `disabled title="${esc(ad.why || '')}"` : ''}><span class="cname">${esc(name)}${ai ? ' <span class="aitag">AI</span>' : ''}</span><span class="cline">${esc(line)}</span></button>`;
@@ -2290,7 +2296,7 @@ async function renderDrugs() {
     <div class="choice static" aria-pressed="true"><span class="cname">Measured: PRISM screen</span><span class="cline">Real cells: how many of your line were left 5 days after each drug at 2.5 µM, against untreated. ${line && !line.prism ? '<strong>Not measured for this line.</strong>' : ''}</span></div>
     <div class="choice static" aria-pressed="${!!(D.res && D.res.rows.some((r) => r.pred))}"><span class="cname">Predicted: CellGemma <span class="aitag">AI</span></span><span class="cline">Google DeepMind’s model predicts how your line’s genes respond to each drug; the app reads the cell-cycle genes from it. About 1–2 min per drug on the Mac mini.</span>
       ${!cg ? '<span class="small muted">Coming in the next update.</span>' : !cg.can && !cg.installed ? `<span class="small muted">${esc(cg.why)}</span>` : cg.installed ? `<button class="btn sm" id="dr-pred" ${!line || busy || p.running ? 'disabled' : ''}>${line && !line.prism ? `Predict for 20 drugs known to act in ${D.goal === 'stop' ? 'any phase' : esc(D.goal)}` : 'Predict for the top 20'}</button>` : `<button class="btn sm" data-addon-in="cellgemma" ${p.running ? 'disabled' : ''}>Install CellGemma (${esc(cg.download)})</button>`}</div>
-    <div class="choice static" aria-pressed="false"><span class="cname">Predicted: Arc State <span class="aitag">AI</span></span><span class="cline">Arc Institute’s virtual cell model. It needs single-cell RNA-seq of your untreated cells (an .h5ad file), which most labs do not have.</span>
+    <div class="choice static" aria-pressed="false"><span class="cname">Predicted: Arc State <span class="aitag">AI</span></span><span class="cline">Arc Institute’s virtual cell model simulates each drug on your own cells. It needs single-cell RNA-seq of your untreated cells (an .h5ad file), which most labs do not have. About 380 drugs (the Tahoe screen); several minutes per run.</span>
       ${!stt ? '<span class="small muted">Coming in a later update.</span>' : !stt.can && !stt.installed ? `<span class="small muted">${esc(stt.why)}</span>` : stt.installed ? `<button class="btn sm" id="dr-state" ${busy || p.running ? 'disabled' : ''}>Choose single-cell file and predict…</button>` : `<button class="btn sm" data-addon-in="state" ${p.running ? 'disabled' : ''}>Install Arc State (${esc(stt.download)})</button>`}</div></div>`;
   const res = D.res;
   const anyPred = res && res.rows.some((r) => r.pred);

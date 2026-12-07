@@ -50,12 +50,26 @@ def warmup(req):
     _cellpose()
     progress(0.8, "Downloading Trackastra (small)")
     _trackastra()
-    # one tiny run each, so a broken install shows now and not in the middle of her analysis
+    # one tiny run, so a broken install shows now and not in the middle of her analysis
     img = np.zeros((96, 96), np.float32)
     img[30:50, 30:50] = 1.0
     _cellpose().eval(img, diameter=20)
+    # how fast Cellpose-SAM is on this Mac: a 512 x 512 image of round cells (the second run, warm)
+    import time
+
+    progress(0.9, "Timing Cellpose-SAM on this Mac")
+    yy, xx = np.mgrid[:512, :512]
+    rng = np.random.default_rng(0)
+    img = np.zeros((512, 512), np.float32)
+    for y, x in rng.uniform(20, 492, (60, 2)):
+        img += np.exp(-((yy - y) ** 2 + (xx - x) ** 2) / 60.0)
+    _cellpose().eval(img)
+    t = time.time()
+    _cellpose().eval(img)
+    bench = round(time.time() - t, 2)
     progress(1.0, "Ready")
-    return {"device": device(), "versions": versions("torch", "cellpose", "trackastra", "numpy")}
+    return {"device": device(), "versions": versions("torch", "cellpose", "trackastra", "numpy"),
+            "bench_s_512": bench}
 
 
 def segment(req):

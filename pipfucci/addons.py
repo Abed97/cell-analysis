@@ -45,11 +45,13 @@ ADDONS: dict[str, dict] = {
     },
     "state": {
         "title": "Arc State: predicted drug responses from single-cell data",
-        "what": "Arc Institute's virtual cell model; needs single-cell RNA-seq of her untreated cells.",
+        "what": "Arc Institute's virtual cell model (SE-600M + ST-SE-Tahoe); needs single-cell RNA-seq of her "
+                "untreated cells.",
         "packages": ["arc-state>=0.11,<0.12", "truststore", "certifi"],
         "worker": "state_worker.py",
-        "download": "about 3 GB",
-        "disk_gb": 5.0,
+        "download": "about 4.4 GB",
+        "disk_gb": 7.0,
+        "ram_gb": 8,
     },
 }
 
@@ -262,6 +264,8 @@ def install(addon: str, report=None, cancel=None) -> dict:
         w.close()
     info = {"addon": addon, "installed": time.strftime("%Y-%m-%d %H:%M"), "packages": res.get("versions", {}),
             "device": res.get("device"), "app_python": platform.python_version()}
+    if res.get("bench_s_512") is not None:  # seconds for one 512 x 512 image, measured on this Mac
+        info["bench_s_512"] = res["bench_s_512"]
     (d / "installed.json").write_text(json.dumps(info, indent=1))
     report(stage="Ready", fraction=1.0)
     return info

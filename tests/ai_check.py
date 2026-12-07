@@ -191,65 +191,84 @@ def cellgemma():
     say("CELLGEMMA OK")
 
 
+STATE_CELLS = r"""
+import sys, json, numpy as np, fsspec, h5py, anndata as ad, scipy.sparse as sp
+url, out, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+with fsspec.open(url, "rb", block_size=8 << 20, cache_type="readahead") as fh, h5py.File(fh, "r") as h:
+    def col(name):
+        g = h["obs"][name]
+        if isinstance(g, h5py.Group):
+            cats = [c.decode() if isinstance(c, bytes) else str(c) for c in g["categories"][:]]
+            return np.array(cats, dtype=object)[g["codes"][:]]
+        return np.array([c.decode() if isinstance(c, bytes) else str(c) for c in g[:]], dtype=object)
+    print("obs columns", list(h["obs"].keys()))
+    pert = col("drugname_drugconc")
+    line = col("cell_name")[0]
+    rows = np.where(pert == "[('DMSO_TF', 0.0, 'uM')]")[0]
+    rows = np.sort(np.random.default_rng(0).choice(rows, n, replace=False))
+    genes = [g.decode() if isinstance(g, bytes) else str(g) for g in h["var/gene_name"][:]]
+    ip = h["X/indptr"]
+    data, ind, ptr = [], [], [0]
+    for r in rows:
+        a, b = ip[r], ip[r + 1]
+        data.append(h["X/data"][a:b]); ind.append(h["X/indices"][a:b]); ptr.append(ptr[-1] + b - a)
+X = sp.csr_matrix((np.concatenate(data), np.concatenate(ind), np.array(ptr)), shape=(n, len(genes)))
+a = ad.AnnData(X)
+a.var_names = genes
+a.var_names_make_unique()
+a.write_h5ad(out)
+print(json.dumps({"line": str(line), "dmso_cells": int(len(rows))}))
+"""
+
+
 def state():
-    """Install Arc State, make a small single-cell file with the model's genes, predict three drugs."""
-    import pickle
+    """Install Arc State and predict known drugs on real untreated (DMSO) Tahoe cells: a CDK4/6 inhibitor should
+    lower the S and G2/M genes, an antimitotic should raise G2/M relative to S."""
     import subprocess
+    import urllib.request
 
     from pipfucci import addons
-    from pipfucci import drugs as D
-    from pipfucci import statepred
+    from pipfucci.addons import Worker
+    from pipfucci.cellgemma import EXTRA, G2M_GENES, S_GENES, score
 
     t = time.time()
     last = {"s": None}
 
     def rep(**kw):
         st = kw.get("stage")
-        if st != last["s"] and not (st or "").startswith("Downloading Arc State (1.1"):
+        if st != last["s"] and not (st or "").startswith("Downloading Arc State"):
             last["s"] = st
             say(f"  [{time.time() - t:6.0f}s] {st} {round(100 * (kw.get('fraction') or 0))}%")
 
+    for repo in ("SE-600M", "ST-SE-Tahoe"):
+        say(repo, "revision", json.load(urllib.request.urlopen(f"https://huggingface.co/api/models/arcinstitute/{repo}"))["sha"])
     info = addons.install("state", rep)
     say("installed:", json.dumps(info), f"in {time.time() - t:.0f} s; size", addons._size_gb(addons.root()), "GB")
-    run = addons.models_dir() / "state" / "zeroshot" / "state_generalization_zeroshot_X_hvg"
-    with open(run / "var_dims.pkl", "rb") as fh:
-        vd = pickle.load(fh)
-    say("var_dims:", {k: (f"list[{len(v)}] {list(v)[:5]}" if hasattr(v, "__len__") and not isinstance(v, str) else v)
-                      for k, v in vd.items()})
-    probe = (
-        "import sys, torch, json, urllib.request\n"
-        "d = sys.argv[1]\n"
-        "print('data_module:', torch.load(d + '/data_module.torch', map_location='cpu', weights_only=False))\n"
-        "ck = torch.load(d + '/checkpoints/final.ckpt', map_location='cpu', weights_only=False)\n"
-        "hp = ck.get('hyper_parameters', {})\n"
-        "print('hparams:', {k: (f'len {len(v)}: {list(v)[:5]}' if isinstance(v, (list, tuple)) else v) "
-        "for k, v in hp.items() if k != 'gene_names'})\n"
-        "gn = hp.get('gene_names'); print('hp gene_names:', None if gn is None else (len(gn), list(gn)[:10]))\n"
-        "sd = ck['state_dict']; print('first layers:', [(k, tuple(v.shape)) for k, v in list(sd.items())[:6]])\n"
-        "print('last layers:', [(k, tuple(v.shape)) for k, v in list(sd.items())[-4:]])\n"
-        "u = 'https://huggingface.co/api/models/arcinstitute/ST-HVG-Tahoe/tree/main?recursive=1'\n"
-        "for f in json.load(urllib.request.urlopen(u)): print('repo:', f.get('path'), f.get('size'))\n")
-    subprocess.run([str(addons.env_python("state")), "-c", probe, str(run)])
-    genes = list(vd["gene_names"])
-    h5 = Path(tempfile.mkdtemp()) / "cells.h5ad"
-    (h5.parent / "genes.txt").write_text("\n".join(genes))
-    code = (
-        "import sys, numpy as np, anndata as ad, pandas as pd\n"
-        "genes = open(sys.argv[2]).read().split()\n"
-        "rng = np.random.default_rng(0)\n"
-        "X = rng.poisson(rng.gamma(0.6, 2.0, len(genes)), (300, len(genes))).astype(np.float32)\n"
-        "ad.AnnData(X, var=pd.DataFrame(index=genes)).write_h5ad(sys.argv[1])\n")
-    subprocess.run([str(addons.env_python("state")), "-c", code, str(h5), str(h5.parent / "genes.txt")], check=True)
-    D.fetch_measured()
-    t = time.time()
-    res = statepred.predict_job(None, None, "G2/M", str(h5), 3, rep, None)
-    for r in res["rows"]:
-        p = r.get("pred_state")
-        if p:
-            say(f"{r['name']:16s} {p['call']:50s} G1/S {p['g1s']:+.3f} G2/M {p['g2m']:+.3f} genes {p['n_genes']} "
-                f"dose {p['dose_um']}; up {p['up'][:6]}")
-    say(res["state_note"], f"in {time.time() - t:.0f} s")
-    assert any(r.get("pred_state") for r in res["rows"])
+    n = int(os.environ.get("STATE_CELLS", "48"))
+    for k in (int(x) for x in os.environ.get("STATE_FILES", "1").split(",")):
+        h5 = Path(tempfile.mkdtemp()) / "cells.h5ad"
+        url = f"https://huggingface.co/datasets/arcinstitute/State-Tahoe-Filtered/resolve/main/c{k}.h5ad"
+        r = subprocess.run([str(addons.env_python("state")), "-c", STATE_CELLS, url, str(h5), str(n)],
+                           capture_output=True, text=True)
+        say(r.stdout.strip(), r.stderr[-1500:] if r.returncode else "")
+        with Worker("state") as w:
+            known = {d.lower(): d for d in w.call({"cmd": "perts"})["drugs"]}
+            want = [known[d] for d in ("palbociclib", "abemaciclib", "ribociclib", "docetaxel", "vincristine", "paclitaxel",
+                                       "dmso_tf", "metformin") if d in known]
+            say("drugs:", want, "of", len(known))
+            t = time.time()
+            out = w.call({"cmd": "predict", "h5ad": str(h5), "drugs": want, "dose_um": 2.5, "max_cells": n,
+                          "report_genes": S_GENES + G2M_GENES + EXTRA},
+                         report=lambda f, msg=None: rep(stage=msg, fraction=f))
+        say(f"predicted in {time.time() - t:.0f} s on {out['cells']} cells; genes found {out['genes_found']}")
+        for d, o in out["results"].items():
+            p = score(o["lfc"])
+            say(f"  {d:14s} dose {o['dose_um']:6} {p['call']:50s} G1/S {p['g1s']:+.3f} G2/M {p['g2m']:+.3f}; "
+                f"up {o['up'][:5]} down {o['down'][:5]}")
+        assert out["results"]
+    log = addons.env_dir("state") / "worker.log"
+    if log.exists():
+        say("worker log:", "\n".join([x for x in log.read_text().splitlines() if "embedded" in x][-3:]))
     say("STATE OK")
 
 

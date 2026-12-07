@@ -87,13 +87,12 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v6
       - run: pip install -r packaging/requirements-test.txt
-      - name: Install Arc State and predict three drugs on synthetic cells
+      - name: Install Arc State and predict known drugs on untreated Tahoe cells
         env:
           PIPFUCCI_SUPPORT_DIR: ${{ runner.temp }}/support
+          STATE_CELLS: "48"
+          STATE_FILES: "1,30"
         run: python tests/ai_check.py state
-      - name: Probe State on SE-600M embeddings
-        if: always()
-        run: ${{ runner.temp }}/support/addons/state/env/bin/python tests/state_se_probe.py 600
       - if: always()
         uses: actions/upload-artifact@v4
         with:

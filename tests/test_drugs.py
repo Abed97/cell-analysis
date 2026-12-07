@@ -158,3 +158,26 @@ def test_predictions_through_the_add_on(data, tmp_path, monkeypatch):
     assert out["predicted_only"] and out["rows"][0]["name"] == "paclitaxel"
     assert all(r["left_pct"] is None for r in out["rows"])
     json.dumps(out, allow_nan=False)
+
+
+def test_state_predictions_through_the_add_on(data, tmp_path, monkeypatch):
+    from pipfucci import addons
+    from pipfucci import statepred
+
+    d = addons.env_dir("state")
+    (d / "env" / "bin").mkdir(parents=True)
+    (d / "env" / "bin" / "python").symlink_to(sys.executable)
+    (d / "installed.json").write_text('{"addon": "state"}')
+    monkeypatch.setitem(addons.ADDONS["state"], "worker", str(Path(__file__).parent / "fake_state_worker.py"))
+    monkeypatch.setenv("PIPFUCCI_WORKERS", str(addons.WORKERS))
+    h5 = tmp_path / "cells.h5ad"
+    h5.write_bytes(b"not read by the fake worker")
+    res = D.rank("ACH-000681", "stop")
+    out = statepred.predict_job(res, "ACH-000681", "stop", h5ad=str(h5), n=4, report=lambda **kw: None, cancel=None)
+    pac = next(r for r in out["rows"] if r["name"] == "paclitaxel")
+    assert pac["pred_state"]["call"].startswith("towards G2/M") and pac["pred_state"]["n_genes"] > 50
+    palbo = next(r for r in out["rows"] if r["name"] == "palbociclib")
+    assert palbo["pred_state"]["call"].startswith("slows the cycle")
+    assert "hydroxyurea" not in {r["name"] for r in out["rows"] if r.get("pred_state")}  # not in Tahoe
+    assert "of your cells" in out["state_note"]
+    json.dumps(out, allow_nan=False)

@@ -1,7 +1,8 @@
 """Arc State predictions for the Drug ideas page (the model runs in the state add-on).
 
-State needs single-cell RNA-seq of her untreated cells (an .h5ad file). It simulates each drug on copies
-of those cells; the app reads the same G1/S and G2/M programs as for CellGemma. Only drugs from the
+State needs single-cell RNA-seq of her untreated cells (an .h5ad file). SE-600M embeds them, ST-SE-Tahoe
+moves the embeddings as each drug would, and SE-600M's decoder reads the S and G2/M genes back out; the app
+scores the same programs as for CellGemma. Only drugs from the
 Tahoe-100M screen (about 380) can be predicted, at the Tahoe dose nearest the PRISM dose.
 """
 from __future__ import annotations
@@ -11,7 +12,8 @@ from .addons import Worker, require
 from .cellgemma import CONC_UM, EXTRA, G2M_GENES, S_GENES, fit, score
 
 
-def predict_job(res: dict | None, model_id: str | None, goal: str, h5ad: str, n: int, report, cancel) -> dict:
+def predict_job(res: dict | None, model_id: str | None, goal: str, h5ad: str, n: int, report, cancel,
+                cells: int = 128) -> dict:
     require("state")
     report(stage="Arc State: loading", fraction=0.02)
     with Worker("state") as w:
@@ -34,7 +36,7 @@ def predict_job(res: dict | None, model_id: str | None, goal: str, h5ad: str, n:
         if not names:
             raise ValueError("None of these drugs was in the Tahoe screen State learned from.")
         out = w.call({"cmd": "predict", "h5ad": h5ad, "drugs": [known[x.lower()] for x in names], "dose_um": CONC_UM,
-                      "max_cells": 512, "report_genes": S_GENES + G2M_GENES + EXTRA},
+                      "max_cells": cells, "report_genes": S_GENES + G2M_GENES + EXTRA},
                      report=lambda f, msg=None: report(stage=msg or "Arc State", fraction=0.05 + 0.9 * f), cancel=cancel)
     if res is None:
         res = {"model": model_id, "line": "your cells", "goal": goal, "goal_text": drugs.GOALS[goal], "n": len(rows),
@@ -50,8 +52,8 @@ def predict_job(res: dict | None, model_id: str | None, goal: str, h5ad: str, n:
                       "n_genes": sum(1 for g in S_GENES + G2M_GENES if g in o["lfc"])})
             r["pred_state"] = p
     n_cc = max((r["pred_state"]["n_genes"] for r in res["rows"] if r.get("pred_state")), default=0)
-    res["state_note"] = (f"Arc State (ST-HVG-Tahoe, zero-shot) on {out['cells']} of your cells; "
-                         f"{out['genes_found']} of the model's {out.get('genes_model', 2000)} genes found in your file, "
-                         f"{n_cc} of them cell-cycle genes.")
+    res["state_note"] = (f"Arc State (SE-600M embeddings, ST-SE-Tahoe zero-shot) on {out['cells']} of your cells; "
+                         f"{out['genes_found']:,} of your genes known to it; cell-cycle programs read from "
+                         f"{n_cc} S and G2/M genes.")
     report(stage="Done", fraction=1.0)
     return res
