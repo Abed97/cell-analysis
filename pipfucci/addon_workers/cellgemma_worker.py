@@ -33,7 +33,7 @@ GGUF = ("https://huggingface.co/tenzro/cellgemma-e4b-gguf/resolve/main/cellgemma
         "cellgemma-e4b-Q8_0.gguf", 8_626_014_016, "44d81da38ecc244189288ff2d643c58a99d7a72f347cd92a4d3e558ca32df207")
 HF = "https://huggingface.co/google/cellgemma-e4b/resolve/main/"
 DECODER = "tahoe"  # single-cell drug screens in cancer lines (Tahoe-100M), as the model card advises
-LLAMA_TAG = os.environ.get("PIPFUCCI_LLAMA_TAG", "")  # pinned llama.cpp release; empty: the newest
+LLAMA_TAG = os.environ.get("PIPFUCCI_LLAMA_TAG", "b13043")  # pinned llama.cpp build (checked in CI)
 PREAMBLE = (
     "Examine how the single-cell sample, captured in 'Source:', responds "
     "transcriptionally to the perturbation under the stated experimental "
@@ -86,18 +86,24 @@ def _llama_server():
         if "llama-server" in files:
             return os.path.join(dp, "llama-server")
     os.makedirs(d, exist_ok=True)
-    api = "https://api.github.com/repos/ggml-org/llama.cpp/releases/" + (f"tags/{LLAMA_TAG}" if LLAMA_TAG else "latest")
+    api = f"https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{LLAMA_TAG}"
     rel = json.loads(urllib.request.urlopen(urllib.request.Request(api, headers={"User-Agent": "Mitosight"}),
                                             timeout=60).read())
     want = "macos-arm64" if sys.platform == "darwin" else "ubuntu-x64" if platform.machine() in ("x86_64", "AMD64") else "ubuntu-arm64"
-    asset = next((a for a in rel["assets"] if want in a["name"] and a["name"].endswith(".zip")
-                  and "vulkan" not in a["name"] and "kleidiai" not in a["name"]), None)
+    asset = next((a for a in rel["assets"] if a["name"].startswith("llama-") and f"bin-{want}." in a["name"]
+                  and a["name"].endswith((".zip", ".tar.gz"))), None)
     if asset is None:
         raise RuntimeError(f"llama.cpp {rel.get('tag_name')} has no build for {want}.")
     z = _get(asset["browser_download_url"], os.path.join(d, asset["name"]), asset["size"], 0.0, 0.05,
              "Downloading llama.cpp")
     out = os.path.join(d, rel["tag_name"])
-    if shutil.which("unzip"):  # keeps the library symlinks the binaries need
+    os.makedirs(out, exist_ok=True)
+    if z.endswith(".tar.gz"):  # tar keeps the library symlinks the binaries need
+        import tarfile
+
+        with tarfile.open(z) as tf:
+            tf.extractall(out, filter="data")
+    elif shutil.which("unzip"):
         subprocess.run(["unzip", "-q", "-o", z, "-d", out], check=True)
     else:
         zipfile.ZipFile(z).extractall(out)
