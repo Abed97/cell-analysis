@@ -46,7 +46,7 @@ ADDONS: dict[str, dict] = {
     "state": {
         "title": "Arc State: predicted drug responses from single-cell data",
         "what": "Arc Institute's virtual cell model; needs single-cell RNA-seq of her untreated cells.",
-        "packages": ["arc-state>=0.11", "truststore", "certifi"],
+        "packages": ["arc-state>=0.11,<0.12", "truststore", "certifi"],
         "worker": "state_worker.py",
         "download": "about 3 GB",
         "disk_gb": 5.0,

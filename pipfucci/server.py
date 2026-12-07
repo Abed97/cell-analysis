@@ -334,6 +334,30 @@ def _core_info() -> dict:
     return {"cpus": os.cpu_count() or 1, "auto_workers": worker_count(per_worker_gb=per), "mem_gb": mem}
 
 
+def pick_file(title: str = "Choose a file", ext: str = "h5ad"):
+    """A native Open dialog for one file (the window's own, or AppleScript)."""
+    w = STATE.window
+    if w is not None:
+        try:
+            import webview
+
+            kind = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
+            res = w.create_file_dialog(kind, file_types=(f"{ext} files (*.{ext})",))
+            if res:
+                return res[0] if isinstance(res, (list, tuple)) else res
+            return None
+        except Exception:
+            traceback.print_exc()
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(["osascript", "-e", f'POSIX path of (choose file with prompt "{title}")'],
+                                 capture_output=True, text=True, timeout=600)
+            return out.stdout.strip() or None
+        except Exception:
+            return None
+    return None
+
+
 def pick_folder():
     w = STATE.window
     if w is not None:
@@ -1254,10 +1278,14 @@ class Handler(BaseHTTPRequestHandler):
                 res = drugs.rank(str(b.get("model")), str(b.get("goal", "stop")), bool(b.get("only_phase", True)))
                 prev = STATE.drug_res or {}
                 if prev.get("model") == res["model"]:  # keep predictions already made for this line
-                    preds = {r["name"]: r.get("pred") for r in prev.get("rows", []) if r.get("pred")}
-                    for r in res["rows"]:
-                        if r["name"] in preds:
-                            r["pred"] = preds[r["name"]]
+                    for key in ("pred", "pred_state"):
+                        preds = {r["name"]: r.get(key) for r in prev.get("rows", []) if r.get(key)}
+                        for r in res["rows"]:
+                            if r["name"] in preds:
+                                r[key] = preds[r["name"]]
+                    for key in ("pred_note", "state_note"):
+                        if prev.get(key):
+                            res[key] = prev[key]
                 STATE.drug_res = res
                 return self._json(res)
             if ep == "drug_predict":
@@ -1272,6 +1300,23 @@ class Handler(BaseHTTPRequestHandler):
 
                 STATE.start_job("predict", job, label=f"CellGemma predictions")
                 return self._json({"ok": True})
+            if ep == "drug_predict_state":
+                from . import statepred
+
+                h5ad = b.get("h5ad") or pick_file("Choose single-cell RNA-seq of your untreated cells (.h5ad)")
+                if not h5ad:
+                    return self._json({"ok": False})
+                if not str(h5ad).lower().endswith(".h5ad"):
+                    raise ValueError("Choose an .h5ad file (AnnData single-cell data).")
+                model, goal = b.get("model") or (STATE.drug_res or {}).get("model"), str(b.get("goal", "stop"))
+                n = max(1, min(60, int(b.get("n", 20))))
+                res = STATE.drug_res if STATE.drug_res and STATE.drug_res.get("model") == model else None
+
+                def job(report):
+                    STATE.drug_res = statepred.predict_job(res, model, goal, h5ad, n, report, STATE.cancel)
+
+                STATE.start_job("predict", job, label="Arc State predictions")
+                return self._json({"ok": True, "h5ad": h5ad})
             if ep == "drug_result":
                 return self._json(STATE.drug_res or {})
             if ep == "drug_export":

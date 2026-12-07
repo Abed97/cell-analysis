@@ -188,5 +188,49 @@ def cellgemma():
     say("CELLGEMMA OK")
 
 
+def state():
+    """Install Arc State, make a small single-cell file with the model's genes, predict three drugs."""
+    import pickle
+    import subprocess
+
+    from pipfucci import addons
+    from pipfucci import drugs as D
+    from pipfucci import statepred
+
+    t = time.time()
+    last = {"s": None}
+
+    def rep(**kw):
+        st = kw.get("stage")
+        if st != last["s"] and not (st or "").startswith("Downloading Arc State (1.1"):
+            last["s"] = st
+            say(f"  [{time.time() - t:6.0f}s] {st} {round(100 * (kw.get('fraction') or 0))}%")
+
+    info = addons.install("state", rep)
+    say("installed:", json.dumps(info), f"in {time.time() - t:.0f} s; size", addons._size_gb(addons.root()), "GB")
+    run = addons.models_dir() / "state" / "zeroshot" / "state_generalization_zeroshot_X_hvg"
+    with open(run / "var_dims.pkl", "rb") as fh:
+        genes = list(pickle.load(fh)["gene_names"])
+    h5 = Path(tempfile.mkdtemp()) / "cells.h5ad"
+    code = (
+        "import sys, numpy as np, anndata as ad, pandas as pd\n"
+        "genes = sys.argv[2].split(',')\n"
+        "rng = np.random.default_rng(0)\n"
+        "X = rng.poisson(rng.gamma(0.6, 2.0, len(genes)), (300, len(genes))).astype(np.float32)\n"
+        "ad.AnnData(X, var=pd.DataFrame(index=genes)).write_h5ad(sys.argv[1])\n")
+    subprocess.run([str(addons.env_python("state")), "-c", code, str(h5), ",".join(genes)], check=True)
+    D.fetch_measured()
+    t = time.time()
+    res = statepred.predict_job(None, None, "G2/M", str(h5), 3, rep, None)
+    for r in res["rows"]:
+        p = r.get("pred_state")
+        if p:
+            say(f"{r['name']:16s} {p['call']:50s} G1/S {p['g1s']:+.3f} G2/M {p['g2m']:+.3f} genes {p['n_genes']} "
+                f"dose {p['dose_um']}; up {p['up'][:6]}")
+    say(res["state_note"], f"in {time.time() - t:.0f} s")
+    assert any(r.get("pred_state") for r in res["rows"])
+    say("STATE OK")
+
+
 if __name__ == "__main__":
-    {"vision": vision, "drugs": drugs, "hfprobe": hfprobe, "cellgemma": cellgemma}[sys.argv[1]]()
+    {"vision": vision, "drugs": drugs, "hfprobe": hfprobe, "cellgemma": cellgemma, "state": state}[sys.argv[1]]()

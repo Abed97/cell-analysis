@@ -262,14 +262,19 @@ def export_csv(res: dict, folder: Path) -> Path:
     with open(p, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["drug", "mechanism", "targets", "known to stop cells in", "cells left after 5 days (%)",
-                    "log2 fold change", "vs other cell lines (z)", "dose (uM)", "predicted G1/S change",
-                    "predicted G2/M change", "predicted effect", "clinical phase"])
+                    "log2 fold change", "vs other cell lines (z)", "dose (uM)", "CellGemma G1/S change",
+                    "CellGemma G2/M change", "CellGemma effect", "State G1/S change", "State G2/M change",
+                    "State effect", "clinical phase"])
         for r in res["rows"]:
-            pr = r.get("pred") or {}
+            pr, ps = r.get("pred") or {}, r.get("pred_state") or {}
             w.writerow([r["name"], r["moa"], r["target"], r["phase"] or "", r["left_pct"], r["lfc"], r["z"],
-                        r["dose_um"], pr.get("g1s", ""), pr.get("g2m", ""), pr.get("call", ""), r["clinical"]])
+                        r["dose_um"], pr.get("g1s", ""), pr.get("g2m", ""), pr.get("call", ""), ps.get("g1s", ""),
+                        ps.get("g2m", ""), ps.get("call", ""), r["clinical"]])
         w.writerow([])
-        w.writerow([f"Measured: {CITE} Predicted: CellGemma (Google DeepMind), where shown."])
+        w.writerow([f"Measured: {CITE}"])
+        for k in ("pred_note", "state_note"):
+            if res.get(k):
+                w.writerow([f"Predicted: {res[k]}"])
     return p
 
 

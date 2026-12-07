@@ -73,3 +73,26 @@ jobs:
           name: cellgemma-logs
           path: |
             ${{ runner.temp }}/support/addons/**/*.log
+
+  state:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[state]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h /
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - run: pip install -r packaging/requirements-test.txt
+      - name: Install Arc State and predict three drugs on synthetic cells
+        env:
+          PIPFUCCI_SUPPORT_DIR: ${{ runner.temp }}/support
+        run: python tests/ai_check.py state
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: state-logs
+          path: ${{ runner.temp }}/support/addons/**/*.log
