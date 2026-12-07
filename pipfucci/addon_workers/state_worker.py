@@ -9,6 +9,8 @@ Three pieces from Arc Institute, run on the Mac's processor:
 Checked in CI (tests/state_se_probe.py): decoding Tahoe cells' stored embeddings gives S and G2/M programs that
 follow the measured ones, r = 0.85 and 0.95 within cell lines (6,000 cells, 10 lines). The 2,000-gene State
 model (ST-HVG-Tahoe) was not used: none of the standard cell-cycle genes is among its genes.
+End to end (tests/ai_check.py state, 48 untreated cells each of two Tahoe lines) the direction it gives for
+CDK4/6 inhibitors and antimitotics was not consistent, so the app calls its predictions exploratory.
 
 Commands:
   warmup                                       download the models, load them once
@@ -31,8 +33,8 @@ import numpy as np  # noqa: E402
 from _proto import progress, serve, versions  # noqa: E402
 
 ROOT = os.path.join(os.environ.get("PIPFUCCI_MODELS", os.path.expanduser("~/.pip-fucci-models")), "state")
-SE_REV = os.environ.get("PIPFUCCI_SE_REV", "main")
-ST_REV = os.environ.get("PIPFUCCI_ST_REV", "main")
+SE_REV = os.environ.get("PIPFUCCI_SE_REV", "5a9a80f44f7ce32ce57059933ef0d735d7c10ce5")  # pinned Hugging Face revisions
+ST_REV = os.environ.get("PIPFUCCI_ST_REV", "cc18b5b489d0ba0a4d1a15e8a36b0a26981e8293")
 SE_URL = f"https://huggingface.co/arcinstitute/SE-600M/resolve/{SE_REV}/"
 ST_URL = f"https://huggingface.co/arcinstitute/ST-SE-Tahoe/resolve/{ST_REV}/"
 RUN = "zeroshot/state_generalization_zeroshot_X_state"
@@ -205,7 +207,7 @@ def predict(req):
 
     v = vocab()
     progress(0.02, "Reading your single-cell file")
-    cells = _counts(req["h5ad"], int(req.get("max_cells", 128)))
+    cells = _counts(req["h5ad"], int(req.get("max_cells", 64)))
     s = se()
     found = int(sum(1 for g in cells.var_names if g in s["pe"]))
     if found < 2000:

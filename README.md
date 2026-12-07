@@ -4,7 +4,8 @@ A Mac app for PIP-FUCCI time-lapse experiments from the Incucyte (it was called 
 version 0.1.7 and CycleTrack until 0.1.14). It segments nuclei, tracks them through divisions, calls G1 / S / G2-M from the
 red and green reporters, measures confluence and colonies, and produces population, single-cell
 and publication-ready results. Everything runs on the Mac: no account, no sign-in, no internet
-needed (except to download updates), and images never leave the computer.
+needed (except to download updates and, if chosen, the optional AI add-ons and drug data), and images
+never leave the computer.
 
 ## Install
 
@@ -83,6 +84,30 @@ affected; they live next to the images.
    choice is remembered and also applies to the traces on Single cells. **Add analysed experiment…** brings other analysed folders into
    the Figures and Population pages; conditions with the same name are pooled, wells stay the
    replicates.
+6. **Drug ideas** – drugs that could stop her cells, or stop them in G1, S or G2/M. Pick the cell
+   line (2,105 lines from DepMap; type to search) and the goal, then the sources, each with a short
+   explanation on the page:
+   - *Measured: PRISM screen* (always on): how many cells of that line were left after 5 days at
+     2.5 µM of each of 4,518 drugs, against untreated (PRISM Repurposing 19Q4, 578 cancer lines),
+     with the mechanism, target, clinical phase and the phase the drug is known to stop cells in.
+     Downloaded once (about 43 MB). Viability at one dose, not the cell cycle itself.
+   - *Predicted: CellGemma* (add-on, 8.6 GB, needs 16 GB of memory, so the Mac mini): Google
+     DeepMind's cell model (cellgemma-e4b, run with llama.cpp on the Mac's graphics chip) predicts how
+     the line's genes respond to each drug, from the line's RNA-seq in DepMap; the app scores the
+     standard S and G2/M gene programs (Tirosh et al. 2016) and says which way each drug pushes the
+     cycle. Slow: about 5–10 minutes per drug on the Mac mini, so the top 10 take an hour or two.
+     Lines PRISM did not measure (HeLa, for example) get predictions for drugs known to act in the
+     chosen phase. Rough: the baseline is bulk RNA-seq, and in testing paclitaxel came out towards
+     G2/M as expected but palbociclib and hydroxyurea showed little change.
+   - *Predicted: Arc State* (add-on, 4.4 GB): Arc Institute's virtual cell model simulates about
+     380 drugs (the Tahoe-100M screen) on single-cell RNA-seq of her own untreated cells (an
+     `.h5ad` file with gene symbols). SE-600M embeds up to 64 of her cells, ST-SE-Tahoe moves them as
+     each drug would, and SE-600M's gene decoder reads the S and G2/M genes back out (on Tahoe cells
+     the decoded programs follow the measured ones: r = 0.85 for S, 0.95 for G2/M).
+     Exploratory: in a check on 48 untreated cells each of two lines from its own training screen, the
+     direction it gave for CDK4/6 inhibitors and antimitotics was not consistent. About 10–20 minutes
+     per run.
+   **Export CSV** saves the table, with sources, to `PIP-FUCCI results/Drug ideas/`.
 
 **Graphs are interactive** (Population, Single cells, Figures): hover for values, drag across a
 time range to zoom (pinch zooms too, a sideways swipe pans), double-click or *Reset zoom* to go
@@ -293,6 +318,21 @@ Everything is saved automatically (settings, plate map, gates, track flags, resu
 per-cell-per-frame table, a per-track table with durations and censoring, the numbers behind the
 figures, and a JSON record of every setting and software version, into
 `PIP-FUCCI results/exports/` next to the images.
+
+### Optional AI methods
+
+Experiment › **Analysis methods** has a choice for three steps, each with a one-line explanation:
+nuclei (Built-in or **Cellpose-SAM**), cells in phase contrast (Built-in confluence or
+**Cellpose-SAM**, which outlines every cell, so confluence comes from real cells and cells with no
+colour at all are counted), and tracking (Built-in or **Trackastra**, where a division counts only
+when the PIP-FUCCI colours agree). Built-in stays the default. The AI choices use the **Image AI
+add-on** (Cellpose-SAM and Trackastra, about 2.5 GB, installed from the app into its own folder with
+its own Python, downloaded once). It runs on the Mac's graphics chip and times Cellpose-SAM when it
+is installed, so the cards show the real speed per image on that Mac; expect a big plate to take a
+night. Outlines are kept in `PIP-FUCCI results/ai/`, so a stopped run picks up where it was and
+re-running with the same settings does not redo them. On a demo movie (GitHub's Apple silicon Macs):
+Cellpose-SAM found 100% of nuclei with no false ones (built-in 97.6% and 98.6%) and more divisions.
+Add-ons can be removed in Settings. Intel Macs don't support them.
 
 ### Expected export format
 

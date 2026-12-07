@@ -13,7 +13,7 @@ from .cellgemma import CONC_UM, EXTRA, G2M_GENES, S_GENES, fit, score
 
 
 def predict_job(res: dict | None, model_id: str | None, goal: str, h5ad: str, n: int, report, cancel,
-                cells: int = 128) -> dict:
+                cells: int = 64) -> dict:
     require("state")
     report(stage="Arc State: loading", fraction=0.02)
     with Worker("state") as w:
