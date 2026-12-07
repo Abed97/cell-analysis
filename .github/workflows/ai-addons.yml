@@ -91,6 +91,9 @@ jobs:
         env:
           PIPFUCCI_SUPPORT_DIR: ${{ runner.temp }}/support
         run: python tests/ai_check.py state
+      - name: Probe where the input genes are named
+        if: always()
+        run: ${{ runner.temp }}/support/addons/state/env/bin/python tests/state_probe.py
       - if: always()
         uses: actions/upload-artifact@v4
         with:
