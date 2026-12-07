@@ -49,7 +49,9 @@ def predict_job(res: dict | None, model_id: str | None, goal: str, h5ad: str, n:
             p.update({"up": o["up"][:12], "down": o["down"][:12], "fit": round(fit(p, goal), 3), "dose_um": o["dose_um"],
                       "n_genes": sum(1 for g in S_GENES + G2M_GENES if g in o["lfc"])})
             r["pred_state"] = p
+    n_cc = max((r["pred_state"]["n_genes"] for r in res["rows"] if r.get("pred_state")), default=0)
     res["state_note"] = (f"Arc State (ST-HVG-Tahoe, zero-shot) on {out['cells']} of your cells; "
-                         f"{out['genes_found']} of the model's genes found in your file.")
+                         f"{out['genes_found']} of the model's {out.get('genes_model', 2000)} genes found in your file, "
+                         f"{n_cc} of them cell-cycle genes.")
     report(stage="Done", fraction=1.0)
     return res
