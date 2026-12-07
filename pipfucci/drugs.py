@@ -50,7 +50,7 @@ TARGET_PHASE = {
 }
 # ... and from its mechanism (PRISM's 'moa'), when the targets say nothing
 MOA_PHASE = [
-    (r"CDK4|CDK6|CDK4/6", "G1"),
+    (r"CDK4/6|CDK4|CDK6", "G1"),
     (r"tubulin|microtubule|spindle", "G2/M"),
     (r"aurora kinase", "G2/M"),
     (r"PLK inhibitor|polo-like", "G2/M"),
@@ -194,6 +194,9 @@ def drug_info() -> pd.DataFrame:
 def expected_phase(target: str, moa: str) -> tuple[str | None, str]:
     """Where the drug is known to stop the cycle, and why we think so (targets first, then mechanism)."""
     genes = {g.strip().upper() for g in re.split(r"[,;|]", target or "") if g.strip()}
+    pan = sorted(genes & {"CDK1", "CDK7", "CDK9"})
+    if pan and genes & {"CDK2", "CDK4", "CDK6"}:  # pan-CDK inhibitors (dinaciclib, alvocidib...): no single phase
+        return None, f"pan-CDK ({', '.join(sorted(genes & {'CDK1', 'CDK2', 'CDK4', 'CDK6', 'CDK7', 'CDK9'}))}): several phases"
     for ph, tset in TARGET_PHASE.items():
         hit = sorted(genes & tset)
         if hit:

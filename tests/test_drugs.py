@@ -64,6 +64,8 @@ def test_expected_phase():
     assert D.expected_phase("TOP2A", "topoisomerase inhibitor")[0] == "G2/M"
     assert D.expected_phase("", "tubulin inhibitor")[0] == "G2/M"
     assert D.expected_phase("PTGS1", "cyclooxygenase inhibitor")[0] is None
+    ph, why = D.expected_phase("CDK1, CDK2, CDK5, CDK9", "CDK inhibitor")  # dinaciclib: pan-CDK
+    assert ph is None and "several phases" in why
 
 
 def test_models_and_rank(data):

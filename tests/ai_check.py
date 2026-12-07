@@ -126,8 +126,9 @@ def hfprobe():
                     say(f"--- {repo}/{f}:\n" + get(f"https://huggingface.co/{repo}/raw/main/{f}").decode()[:6000])
     except Exception as e:  # noqa: BLE001
         say("state probe failed:", e)
-    rel = json.loads(get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"))
-    say("llama.cpp latest:", rel["tag_name"], [a["name"] for a in rel["assets"] if "macos" in a["name"] or "ubuntu-x64" in a["name"]])
+    for rel in json.loads(get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=6")):
+        say("llama.cpp release:", rel["tag_name"], rel.get("published_at"), rel.get("prerelease"),
+            [a["name"] for a in rel["assets"]][:40])
     for q in ("pratikgx/cellgemma-e4b-MLX-4bit", "tenzro/cellgemma-e4b-gguf"):
         try:
             tree = json.loads(get(f"https://huggingface.co/api/models/{q}/tree/main"))
