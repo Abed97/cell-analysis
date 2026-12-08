@@ -39,8 +39,8 @@ ADDONS: dict[str, dict] = {
         "what": "Google DeepMind's model of how a cell's genes respond to a drug (8-bit, run by llama.cpp).",
         "packages": ["numpy", "safetensors", "truststore", "certifi"],
         "worker": "cellgemma_worker.py",
-        "download": "about 9 GB",
-        "disk_gb": 10.0,
+        "download": "about 10 GB",
+        "disk_gb": 11.0,
         "ram_gb": 16,
     },
     "state": {

@@ -29,9 +29,13 @@ import numpy as np  # noqa: E402
 from _proto import progress, serve, versions  # noqa: E402
 
 ROOT = os.path.join(os.environ.get("PIPFUCCI_MODELS", os.path.expanduser("~/.pip-fucci-models")), "cellgemma")
-GGUF = ("https://huggingface.co/tenzro/cellgemma-e4b-gguf/resolve/main/cellgemma-e4b-Q8_0.gguf",
-        "cellgemma-e4b-Q8_0.gguf", 8_626_014_016, "44d81da38ecc244189288ff2d643c58a99d7a72f347cd92a4d3e558ca32df207")
-HF = "https://huggingface.co/google/cellgemma-e4b/resolve/main/"
+# Pinned revisions: a file replaced on "main" must not break installs. The GGUF was rebuilt on 7 Dec 2026 with
+# the 16 tensors that overflowed on GPUs stored as F32 (the earlier 8.6 GB build gave only control tokens there).
+GGUF = ("https://huggingface.co/tenzro/cellgemma-e4b-gguf/resolve/24e51e50f268236b4afa671934a7c46d7f1f57a8/"
+        "cellgemma-e4b-Q8_0.gguf",
+        "cellgemma-e4b-Q8_0.gguf", 9_467_496_256, "3e3d26ca83b9b8000ece7a81ee922f1a943cf2f773762577ee4a0288f51cd38a")
+HF = "https://huggingface.co/google/cellgemma-e4b/resolve/6212145e0131d3744171739ea5232afc6aaa7c76/"
+CPU_ONLY = "use_cpu"  # written when the Mac's graphics chip cannot run the model, so it runs on the processor
 DECODER = "tahoe"  # single-cell drug screens in cancer lines (Tahoe-100M), as the model card advises
 LLAMA_TAG = os.environ.get("PIPFUCCI_LLAMA_TAG", "b13043")  # pinned llama.cpp build (checked in CI)
 PREAMBLE = (
@@ -48,24 +52,34 @@ def _get(url, dest, size=0, lo=0.0, hi=1.0, msg="Downloading", sha=None):
     """Download with resume and progress; check the SHA-256 when given."""
     if os.path.exists(dest) and (not size or os.path.getsize(dest) == size):
         return dest
+    if os.path.exists(dest):
+        os.remove(dest)  # an older or broken copy
     part = dest + ".part"
     have = os.path.getsize(part) if os.path.exists(part) else 0
-    req = urllib.request.Request(url, headers={"User-Agent": "Mitosight", **({"Range": f"bytes={have}-"} if have else {})})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        if have and r.status != 206:  # the server ignored the range: start again
-            have = 0
-        total = size or (have + int(r.headers.get("Content-Length") or 0))
-        with open(part, "ab" if have else "wb") as fh:
-            got, t = have, 0.0
-            while True:
-                chunk = r.read(4 << 20)
-                if not chunk:
-                    break
-                fh.write(chunk)
-                got += len(chunk)
-                if total and time.time() - t > 1:
-                    t = time.time()
-                    progress(lo + (hi - lo) * got / total, f"{msg}: {got / 1e9:.2f} of {total / 1e9:.2f} GB")
+    if size and have > size:
+        os.remove(part)
+        have = 0
+    if not (size and have == size):  # (a finished download that was not checked yet needs no request)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mitosight",
+                                                   **({"Range": f"bytes={have}-"} if have else {})})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            if have and r.status != 206:  # the server ignored the range: start again
+                have = 0
+            total = size or (have + int(r.headers.get("Content-Length") or 0))
+            with open(part, "ab" if have else "wb") as fh:
+                got, t = have, 0.0
+                while True:
+                    chunk = r.read(4 << 20)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    got += len(chunk)
+                    if total and time.time() - t > 1:
+                        t = time.time()
+                        progress(lo + (hi - lo) * got / total, f"{msg}: {got / 1e9:.2f} of {total / 1e9:.2f} GB")
+    if size and os.path.getsize(part) != size:  # cut short: keep it, the next try carries on from here
+        raise RuntimeError(f"The download of {os.path.basename(dest)} stopped early "
+                           f"({os.path.getsize(part) / 1e9:.2f} of {size / 1e9:.2f} GB); try again to carry on.")
     if sha:
         progress(hi, f"{msg}: checking the file")
         h = hashlib.sha256()
@@ -74,7 +88,7 @@ def _get(url, dest, size=0, lo=0.0, hi=1.0, msg="Downloading", sha=None):
                 h.update(block)
         if h.hexdigest() != sha:
             os.remove(part)
-            raise RuntimeError(f"{os.path.basename(dest)} was damaged in the download; try again.")
+            raise RuntimeError(f"{os.path.basename(dest)} is not the expected file (checksum differs); try again.")
     os.replace(part, dest)
     return dest
 
@@ -124,7 +138,7 @@ def _llama_server():
 def _files():
     os.makedirs(ROOT, exist_ok=True)
     srv = _llama_server()
-    gguf = _get(GGUF[0], os.path.join(ROOT, GGUF[1]), GGUF[2], 0.05, 0.9, "Downloading CellGemma (8.6 GB, once)", GGUF[3])
+    gguf = _get(GGUF[0], os.path.join(ROOT, GGUF[1]), GGUF[2], 0.05, 0.9, "Downloading CellGemma (9.5 GB, once)", GGUF[3])
     dec = os.path.join(ROOT, DECODER)
     os.makedirs(dec, exist_ok=True)
     for f in ("config.json", "model.safetensors", "mean_delta_global.json"):
@@ -149,19 +163,33 @@ def _free_port():
     return port
 
 
+def _gpu():
+    return sys.platform == "darwin" and not os.path.exists(os.path.join(ROOT, CPU_ONLY))
+
+
+def _cpu_from_now_on(why):
+    with open(os.path.join(ROOT, CPU_ONLY), "w") as fh:
+        fh.write(why + "\n")
+    print(f"CellGemma: using the processor from now on ({why})", file=sys.stderr, flush=True)
+
+
 def _start():
     if SERVER["p"] is not None and SERVER["p"].poll() is None:
         return SERVER["port"]
     srv, gguf, _ = _files()
     port = _free_port()
     log = open(os.path.join(ROOT, "llama-server.log"), "a")
-    gpu = ["-ngl", "99"] if sys.platform == "darwin" else []
+    gpu = _gpu()
     SERVER["p"] = subprocess.Popen([srv, "-m", gguf, "--jinja", "-c", "16384", "-np", "1", "--host", "127.0.0.1",
-                                    "--port", str(port), *gpu], stdout=log, stderr=log)
+                                    "--port", str(port), *(["-ngl", "99"] if gpu else ["-ngl", "0"])],
+                                   stdout=log, stderr=log)
     SERVER["port"] = port
     t0 = time.time()
     while time.time() - t0 < 600:
         if SERVER["p"].poll() is not None:
+            if gpu:  # e.g. the graphics chip could not hold the model: the processor can
+                _cpu_from_now_on("llama.cpp stopped while loading on the graphics chip")
+                return _start()
             raise RuntimeError("llama.cpp stopped while loading CellGemma (see llama-server.log).")
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
@@ -244,14 +272,35 @@ def top_genes(v, genes, k=1000):
     return " ".join([genes[i] for i in order if v[i] > 0][:k])
 
 
+def _says_something(port):
+    """A short answer with real words: some GPU builds of a model give only control tokens."""
+    body = {"messages": [{"role": "user", "content": "Name three genes."}], "max_tokens": 24, "temperature": 0,
+            "chat_template_kwargs": {"enable_thinking": False}}
+    with urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions", data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"}), timeout=600) as r:
+        text = (json.loads(r.read())["choices"][0]["message"].get("content") or "").strip()
+    print(f"CellGemma check answer: {text[:80]!r}", file=sys.stderr, flush=True)
+    return sum(ch.isalpha() for ch in text) >= 3
+
+
 def warmup(req):
     _files()
     progress(0.99, "Starting CellGemma once to check it works")
-    _start()
+    port = _start()
+    if not _says_something(port):
+        if not _gpu():
+            _stop()
+            raise RuntimeError("CellGemma loaded but gave no usable answer (see llama-server.log).")
+        _stop()
+        _cpu_from_now_on("no usable answer on the graphics chip")
+        if not _says_something(_start()):
+            _stop()
+            raise RuntimeError("CellGemma loaded but gave no usable answer (see llama-server.log).")
     _decoder()
     ver = open(os.path.join(ROOT, "llama.cpp", "VERSION")).read().strip()
     _stop()
-    return {"device": "metal" if sys.platform == "darwin" else "cpu",
+    return {"device": "metal" if _gpu() else "cpu",
             "versions": {**versions("numpy", "safetensors"), "llama.cpp": ver, "model": GGUF[1]}}
 
 

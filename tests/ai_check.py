@@ -179,7 +179,7 @@ def cellgemma():
                       "dose_um": 2.5, "clinical": r["clinical"]})
     res = {"model": "ACH-000681", "line": "A549", "goal": "stop", "goal_text": "x", "n": 3, "rows": picks}
     t = time.time()
-    out = CG.predict_job(res, "ACH-000681", "stop", 3, rep, None)
+    out = CG.predict_job(res, "ACH-000681", "stop", int(os.environ.get("CG_DRUGS", "3")), rep, None)
     for r in out["rows"]:
         p = r["pred"]
         say(f"{r['name']:12s} {p['call']:50s} G1/S {p['g1s']:+.3f} G2/M {p['g2m']:+.3f} tokens {p['tokens']} "
@@ -187,6 +187,9 @@ def cellgemma():
     say(f"3 drugs in {time.time() - t:.0f} s")
     log = addons.models_dir() / "cellgemma" / "llama-server.log"
     say("llama-server log tail:", "\n".join(log.read_text().splitlines()[-12:]) if log.exists() else "-")
+    wlog = addons.env_dir("cellgemma") / "worker.log"
+    if wlog.exists():
+        say("worker:", "\n".join(x for x in wlog.read_text().splitlines() if x.startswith("CellGemma")))
     assert all(r["pred"]["tokens"] > 20 for r in out["rows"]), "CellGemma produced (almost) nothing"
     say("CELLGEMMA OK")
 

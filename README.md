@@ -91,7 +91,7 @@ affected; they live next to the images.
      2.5 µM of each of 4,518 drugs, against untreated (PRISM Repurposing 19Q4, 578 cancer lines),
      with the mechanism, target, clinical phase and the phase the drug is known to stop cells in.
      Downloaded once (about 43 MB). Viability at one dose, not the cell cycle itself.
-   - *Predicted: CellGemma* (add-on, 8.6 GB, needs 16 GB of memory, so the Mac mini): Google
+   - *Predicted: CellGemma* (add-on, 9.5 GB, needs 16 GB of memory, so the Mac mini): Google
      DeepMind's cell model (cellgemma-e4b, run with llama.cpp on the Mac's graphics chip) predicts how
      the line's genes respond to each drug, from the line's RNA-seq in DepMap; the app scores the
      standard S and G2/M gene programs (Tirosh et al. 2016) and says which way each drug pushes the
