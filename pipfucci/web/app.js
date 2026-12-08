@@ -2154,9 +2154,11 @@ async function openSettings() {
     <div id="remote-set"></div>
     <div id="addons-set"></div>
     <div class="info">${ICON.check}<span>Everything is saved automatically: settings, plate map, gates, track flags and results go to the “PIP-FUCCI results” folder next to the images as soon as they change. There is no Save button to forget.</span></div>
-    <div class="kv small"><span class="muted">Version</span><span class="mono">${esc(S.st.version)}</span></div>`;
+    <div class="kv small"><span class="muted">Version</span><span class="mono">${esc(S.st.version)}</span></div>
+    ${xmasOn() ? '<div><button type="button" class="xm-egg-btn" id="xm-open" aria-expanded="false"><span class="xm-mini" aria-hidden="true"></span>Something is hatching…</button><div id="xmas-box"></div></div>' : ''}`;
   $('#modal').hidden = false;
   S.modal = 'settings';
+  if ($('#xm-open')) $('#xm-open').onclick = toggleXmas;
   settingsStatus();
   $('#m-close').onclick = closeModal;
   $('#m-close').focus();
@@ -2171,6 +2173,107 @@ async function openSettings() {
     $('#set-status').textContent = 'Checking…';
     try { await api('check_updates', {}); setTimeout(refreshUpdate, 1500); setTimeout(refreshUpdate, 5000); } catch (e) { fail(e); }
   };
+}
+
+// ---- Christmas egg (bottom of Settings) ------------------------------------------------------------
+// A small surprise for Isabella: an egg in the snow with a countdown sign; three taps (or Christmas Day)
+// hatch it and a penguin says Merry Christmas. Shown until 25 Dec 2026, then it disappears by itself.
+const XMAS_END = new Date(2026, 11, 26); // local midnight after Christmas Day
+const xmasOn = () => new Date() < XMAS_END;
+const XM = { taps: 0, hatched: false, timer: null, flakes: null };
+const XM_HEART = 'M12 21 C5 15 1 11.5 1 7 C1 3.5 3.8 1 7 1 C9.2 1 11 2.2 12 4 C13 2.2 14.8 1 17 1 C20.2 1 23 3.5 23 7 C23 11.5 19 15 12 21 Z';
+const XM_CRACKS = ['M14 152 L52 134 L78 160 L112 128', 'M112 128 L140 158 L168 130', 'M168 130 L192 156 L218 140'];
+
+function xmasLeft() {
+  const now = new Date();
+  const isXmas = now.getMonth() === 11 && now.getDate() === 25;
+  const ms = isXmas ? 0 : Math.max(0, new Date(now.getFullYear(), 11, 25) - now);
+  const pad = (n) => String(n).padStart(2, '0');
+  return { isXmas, units: [[String(Math.floor(ms / 864e5)), 'days'], [pad(Math.floor(ms / 36e5) % 24), 'hrs'],
+    [pad(Math.floor(ms / 6e4) % 60), 'min'], [pad(Math.floor(ms / 1e3) % 60), 'sec']] };
+}
+
+function toggleXmas() {
+  const box = $('#xmas-box');
+  const open = !box.innerHTML;
+  $('#xm-open').setAttribute('aria-expanded', String(open));
+  clearInterval(XM.timer);
+  if (!open) { box.innerHTML = ''; return; }
+  renderXmas();
+  XM.timer = setInterval(() => {
+    const b = $('#xmas-box');
+    if (!b || !b.innerHTML) { clearInterval(XM.timer); return; }
+    const { isXmas, units } = xmasLeft();
+    if (isXmas !== XM.wasXmas) { renderXmas(); return; } // midnight on Christmas Eve: hatch
+    units.forEach(([v], i) => { const el = $(`#xm-u${i}`); if (el) el.textContent = v; });
+  }, 1000);
+}
+
+function renderXmas() {
+  const box = $('#xmas-box');
+  if (!box) return;
+  const { isXmas, units } = xmasLeft();
+  XM.wasXmas = isXmas;
+  const hatched = XM.hatched || isXmas;
+  const P = (l, t, w, h, css, cls = '') => `<div class="a ${cls}" aria-hidden="true" style="left:${l}px;top:${t}px;width:${w}px;height:${h}px;${css}"></div>`;
+  const round = 'border-radius:50%;';
+  if (!XM.flakes) {
+    let seed = 7;
+    const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+    XM.flakes = Array.from({ length: 16 }, () => {
+      const sz = 3 + Math.round(rnd() * 4);
+      return `<div class="xm-flake" aria-hidden="true" style="left:${Math.round(rnd() * 500)}px;width:${sz}px;height:${sz}px;opacity:${(0.45 + rnd() * 0.5).toFixed(2)};animation-duration:${(7 + rnd() * 6).toFixed(1)}s;animation-delay:-${(rnd() * 12).toFixed(1)}s"></div>`;
+    }).join('');
+  }
+  const sign = isXmas
+    ? '<div style="position:relative;margin:8px 0;font-size:24px;font-weight:600;line-height:1.1;color:#FFF1DD">Merry Christmas!</div>'
+    : `<div style="position:relative;font-size:15px;font-weight:600;color:#FFF1DD">Christmas in</div>
+       <div style="position:relative;display:flex;gap:6px;justify-content:center;margin-top:8px">${units.map(([v, lab], i) => `<div style="width:40px;padding:5px 0;border-radius:7px;background:#7B4523"><div id="xm-u${i}" style="font-size:20px;font-weight:600;line-height:1;color:#FFF7EA">${v}</div><div style="margin-top:2px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#F6DCC0">${lab}</div></div>`).join('')}</div>`;
+  const heart = (l, t, w, fill, delay) => `<svg class="a xm-float" aria-hidden="true" width="${w}" height="${Math.round(w * 0.9)}" viewBox="0 0 24 22" style="left:${l}px;top:${t}px;animation-delay:${delay}s"><path d="${XM_HEART}" fill="${fill}"></path></svg>`;
+  const egg = `<button type="button" id="xm-egg" class="a" aria-label="Tap the egg to help it hatch" style="left:280px;top:150px;width:120px;height:156px;padding:0;border:0;background:none;cursor:pointer">
+      <div class="${XM.taps ? 'xm-shake' : 'xm-wobble'}" style="position:relative;width:120px;height:156px;border-radius:50% 50% 50% 50% / 60% 60% 40% 40%;background:#FBF5E9;box-shadow:inset -12px -8px 0 #EFE5D2">
+        ${P(31, 36, 6, 5, round + 'background:#E4D6BE')}${P(73, 27, 5, 4, round + 'background:#E4D6BE')}${P(83, 104, 7, 6, round + 'background:#E4D6BE')}${P(25, 112, 5, 4, round + 'background:#E4D6BE')}${P(52, 130, 4, 4, round + 'background:#E4D6BE')}
+        <svg class="a" aria-hidden="true" style="left:0;top:0" width="120" height="156" viewBox="0 0 230 300" fill="none" stroke="#8A7A62" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">${XM_CRACKS.slice(0, XM.taps).map((d) => `<path d="${d}"></path>`).join('')}</svg>
+      </div></button>
+    <div class="a" style="left:0;right:0;bottom:14px;text-align:center;font-size:12px;font-weight:700;color:#4E5E78">Hatches on Christmas morning</div>`;
+  const navy = 'background:#0E1420;box-shadow:0 0 0 2px #4A6189;'; // moonlit rim, so the penguin stands out from the night sky
+  const penguin = `<div class="a xm-rise" style="left:285px;top:120px;width:110px;height:154px">
+      ${P(1, 77, 22, 50, round + navy + 'transform:rotate(20deg)')}${P(87, 53, 22, 50, round + navy + 'transform:rotate(-40deg)', 'xm-wave')}
+      ${P(11, 22, 88, 132, 'border-radius:48% 48% 45% 45% / 55% 55% 45% 45%;' + navy)}${P(27, 62, 55, 88, round + 'background:#FFFFFF')}${P(23, 34, 64, 51, round + 'background:#FFFFFF')}
+      ${P(38, 50, 8, 9, round + 'background:#0E1420')}${P(64, 50, 8, 9, round + 'background:#0E1420')}${P(41, 52, 3, 3, round + 'background:#FFFFFF')}${P(67, 52, 3, 3, round + 'background:#FFFFFF')}
+      ${P(30, 64, 11, 6, round + 'background:#F6A6B2')}${P(69, 64, 11, 6, round + 'background:#F6A6B2')}${P(49, 60, 12, 8, 'border-radius:50% 50% 50% 50% / 30% 30% 70% 70%;background:#F5A623')}
+      ${P(27, -4, 55, 41, 'background:#D7263D;clip-path:polygon(58% 0,100% 100%,0 100%);transform:rotate(-10deg)')}${P(50, -11, 13, 13, round + 'background:#FFFFFF')}${P(21, 27, 68, 12, 'border-radius:7px;background:#FFFFFF;transform:rotate(-6deg)')}
+    </div>
+    <svg class="a" aria-hidden="true" width="120" height="78" viewBox="0 0 230 150" style="left:280px;top:231px"><path d="M0 12 L26 2 L52 24 L82 4 L112 26 L142 6 L172 24 L202 4 L230 16 L230 40 Q230 150 115 150 Q0 150 0 40 Z" fill="#FBF5E9"></path><path d="M190 30 L230 16 L230 40 Q230 140 130 150 Q200 120 190 30 Z" fill="#EFE5D2"></path></svg>
+    <svg class="a" aria-hidden="true" width="88" height="57" viewBox="0 0 170 110" style="left:410px;top:262px;transform:rotate(24deg)"><path d="M0 96 Q4 0 85 0 Q166 0 170 96 L148 84 L122 104 L96 86 L70 106 L44 86 L20 104 Z" fill="#FBF5E9"></path></svg>
+    <div class="a xm-pop" style="left:210px;top:16px;width:220px;box-sizing:border-box;padding:12px 14px;border-radius:18px;background:#FFFFFF;text-align:center">
+      <div class="a" aria-hidden="true" style="left:121px;bottom:-7px;width:14px;height:14px;background:#FFFFFF;transform:rotate(45deg)"></div>
+      <div style="position:relative;font-size:20px;font-weight:600;line-height:1.2">Merry Christmas</div>
+      <div style="position:relative;display:flex;gap:6px;align-items:center;justify-content:center;font-size:20px;font-weight:600;line-height:1.2">my Isami <svg role="img" aria-label="love" width="20" height="18" viewBox="0 0 24 22"><path d="${XM_HEART}" fill="#E0475B"></path></svg></div>
+    </div>
+    ${heart(190, 70, 13, '#F6A6B2', 1.2)}${heart(448, 96, 11, '#E0475B', 2.2)}${heart(420, 150, 10, '#F6A6B2', 3)}
+    ${isXmas ? '' : '<button type="button" id="xm-reset" class="a" style="right:12px;bottom:12px;height:32px;padding:0 12px;border:0;border-radius:16px;background:#1B2A4A;color:#FFFFFF;font:inherit;font-size:12px;font-weight:700;cursor:pointer">Put the egg back</button>'}`;
+  box.innerHTML = `<div class="xm-scene" role="group" aria-label="A Christmas surprise">
+    ${P(440, 22, 44, 44, round + 'background:#F3EAD3')}${P(60, 92, 3, 3, round + 'background:#F3EAD3')}${P(300, 78, 3, 3, round + 'background:#F3EAD3')}${P(380, 120, 3, 3, round + 'background:#F3EAD3')}
+    ${XM.flakes}
+    ${hatched ? '' : '<div class="a" style="left:20px;top:16px"><div style="font-size:20px;font-weight:600;color:#FFFFFF">Something is hatching</div><div style="margin-top:3px;font-size:12px;font-weight:600;color:#C5D3EA">Can’t wait? Tap the egg three times</div></div>'}
+    ${P(200, 250, 440, 240, round + 'background:#D3DFEE')}${P(-80, 280, 680, 340, round + 'background:#EDF3FA')}
+    ${P(104, 200, 14, 122, 'border-radius:4px;background:#6E4524')}${P(86, 310, 50, 18, round + 'background:#EDF3FA')}
+    <div class="a" style="left:26px;top:118px;width:210px;box-sizing:border-box;padding:18px 12px 12px;border-radius:10px;background:#A8693A;border:3px solid #7E4B26;transform:rotate(-3deg);text-align:center">
+      <div class="a" aria-hidden="true" style="left:0;right:0;top:33%;height:2px;background:#8E5630"></div><div class="a" aria-hidden="true" style="left:0;right:0;top:66%;height:2px;background:#8E5630"></div>
+      <div class="a" aria-hidden="true" style="left:-7px;right:-7px;top:-11px;height:18px;border-radius:10px;background:#F7FAFD"></div>
+      ${sign}
+    </div>
+    ${P(274, 287, 132, 22, round + 'background:#C7D5E8')}
+    ${hatched ? penguin : egg}
+    ${P(268, 293, 144, 30, round + 'background:#EDF3FA;pointer-events:none')}
+  </div>`;
+  if ($('#xm-egg')) $('#xm-egg').onclick = () => {
+    XM.taps = Math.min(3, XM.taps + 1);
+    renderXmas();
+    if (XM.taps === 3) setTimeout(() => { XM.hatched = true; renderXmas(); }, 600);
+  };
+  if ($('#xm-reset')) $('#xm-reset').onclick = () => { XM.taps = 0; XM.hatched = false; renderXmas(); };
 }
 
 function renderAddonSettings() {

@@ -287,3 +287,25 @@ table.dur td:last-child { text-align: right; font-family: var(--mono); }
 .tbl th { text-align: left; font-weight: 600; color: var(--text2, #b8bec7); padding: 6px 8px; border-bottom: 1px solid #2a2f36; position: sticky; top: 0; background: var(--panel, #15181c); }
 .tbl td { padding: 7px 8px; border-bottom: 1px solid #1f2328; vertical-align: top; }
 .ph-tag { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: #2f3b52; color: #9CC2FF; }
+
+/* Christmas egg in Settings: shown until 25 Dec 2026 (app.js, XMAS_END), then gone */
+.xm-egg-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 2px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.xm-egg-btn:hover { color: var(--text); }
+.xm-mini { width: 14px; height: 18px; border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%; background: #FBF5E9; animation: xm-wobble 2.6s ease-in-out infinite; transform-origin: 50% 100%; }
+.xm-scene { position: relative; height: 380px; margin-top: 10px; border-radius: 12px; overflow: hidden; background: #1B2A4A; color: #1B2A4A; font-family: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif; }
+.xm-scene .a { position: absolute; }
+.xm-flake { position: absolute; top: -10px; border-radius: 50%; background: #FFFFFF; animation: xm-fall linear infinite; }
+@keyframes xm-fall { 0% { transform: translate(0, 0); } 50% { transform: translate(10px, 200px); } 100% { transform: translate(-4px, 400px); } }
+@keyframes xm-wobble { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
+@keyframes xm-shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-6deg); } 75% { transform: rotate(6deg); } }
+@keyframes xm-rise { 0% { transform: translateY(90px); } 70% { transform: translateY(-7px); } 100% { transform: translateY(0); } }
+@keyframes xm-pop { 0% { transform: scale(0); opacity: 0; } 70% { transform: scale(1.06); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+@keyframes xm-wave { 0%, 100% { transform: rotate(-40deg); } 50% { transform: rotate(-75deg); } }
+@keyframes xm-float { 0% { transform: translateY(0); opacity: 0; } 20% { opacity: 1; } 100% { transform: translateY(-70px); opacity: 0; } }
+.xm-wobble { animation: xm-wobble 2.6s ease-in-out infinite; transform-origin: 50% 100%; }
+.xm-shake { animation: xm-shake .35s ease-in-out infinite; transform-origin: 50% 100%; }
+.xm-rise { animation: xm-rise .9s cubic-bezier(.2, .8, .3, 1.2) both; }
+.xm-pop { animation: xm-pop .5s .7s ease-out both; transform-origin: 50% 100%; }
+.xm-wave { animation: xm-wave 1.4s ease-in-out infinite; transform-origin: 50% 90%; }
+.xm-float { animation: xm-float 3.6s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) { .xm-flake, .xm-mini, .xm-wobble, .xm-shake, .xm-rise, .xm-pop, .xm-wave, .xm-float { animation: none; } }
