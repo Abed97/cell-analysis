@@ -319,6 +319,29 @@ per-cell-per-frame table, a per-track table with durations and censoring, the nu
 figures, and a JSON record of every setting and software version, into
 `PIP-FUCCI results/exports/` next to the images.
 
+### Western blots (Tools › Western blots)
+
+Band intensities of a western blot, normalised to a loading control, with a bar graph of every lane.
+It needs no experiment. **Open a blot image…** and draw a box around one row of bands (all lanes, with a
+little empty membrane above and below), then another around the loading control (β-actin, GAPDH,
+tubulin, total protein…), on the same image or on a separate exposure added with **Add another image…**.
+The app cuts each box into the number of lanes you set, centres each lane on its band and measures each
+band's volume: the summed intensity above a baseline drawn under the band between the empty membrane above
+and below it, as ImageJ's gel analyser does (or the median of the box's edges, or no background for images
+the imager already corrected). Each protein is divided by the loading control in the same lane and shown
+relative to the lane you set to 1.0 (usually the control). Dark bands on a light background are detected
+and inverted; a tilted blot can be straightened. Saturated bands, bands cut by the box, JPEG or 8-bit
+images and very uneven loading are flagged. Boxes can be moved and resized; more proteins can be added.
+Everything is saved by itself in `<image name> blot analysis/` next to the image (opening the image again
+brings it back), with **Save as CSV** and the graph as PNG/TIFF + SVG. **Try an example blot** opens a
+made-up blot with known amounts. On test blots with known amounts the relative values come out within
+0.5% (16-bit TIFF, also tilted by 2° and straightened) and 2.3% (8-bit JPEG).
+
+**Best file:** the original 16-bit TIFF from the imager, exported without contrast or brightness
+changes (Bio-Rad Image Lab: File › Export › Export for Analysis; LI-COR, iBright and others: the 16-bit
+TIFF), from the longest exposure in which no band is saturated. Not JPEGs, screenshots or pictures pasted
+into PowerPoint; Bio-Rad `.scn` files must be exported to TIFF first.
+
 ### Optional AI methods
 
 Experiment › **Analysis methods** has a choice for three steps, each with a one-line explanation:

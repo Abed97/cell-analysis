@@ -68,6 +68,7 @@ class AppState:
         self.window = None  # pywebview window, when running as an app
         self.job = None
         self.drug_res = None  # the last drug ranking (Drug ideas page), with any predictions made for it
+        self.blot = None  # the western blot analysis open on the Western blots page (its spec)
         self.progress = {"running": False}
         self.cancel = threading.Event()
         self.lock = threading.RLock()
@@ -334,7 +335,7 @@ def _core_info() -> dict:
     return {"cpus": os.cpu_count() or 1, "auto_workers": worker_count(per_worker_gb=per), "mem_gb": mem}
 
 
-def pick_file(title: str = "Choose a file", ext: str = "h5ad"):
+def pick_file(title: str = "Choose a file", ext: str = "h5ad", types: tuple | None = None):
     """A native Open dialog for one file (the window's own, or AppleScript)."""
     w = STATE.window
     if w is not None:
@@ -342,7 +343,7 @@ def pick_file(title: str = "Choose a file", ext: str = "h5ad"):
             import webview
 
             kind = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
-            res = w.create_file_dialog(kind, file_types=(f"{ext} files (*.{ext})",))
+            res = w.create_file_dialog(kind, file_types=types or (f"{ext} files (*.{ext})",))
             if res:
                 return res[0] if isinstance(res, (list, tuple)) else res
             return None
@@ -520,6 +521,81 @@ def save_figure(b: dict) -> dict:
     if not written:
         raise ValueError("Nothing to save.")
     return {"path": str(written[-1]), "folder": str(out)}
+
+
+BLOT_TYPES = ("Blot images (*.tif;*.tiff;*.png;*.jpg;*.jpeg)", "All files (*.*)")
+
+
+def blot_measure(spec: dict) -> dict:
+    """Measure the Western blots page's analysis, keep it as the open one and save it next to the image."""
+    from . import blots
+
+    res = blots.analyze(spec)
+    STATE.blot = res["spec"]
+    blots.save_spec(res["spec"])
+    res["folder"] = str(blots.folder_for(res["spec"]))
+    return res
+
+
+def blot_post(ep: str, b: dict) -> dict:
+    import base64
+    import re
+
+    from . import blots
+
+    if ep == "blot_open":
+        path = b.get("path") or pick_file("Choose a western blot image", types=BLOT_TYPES)
+        if not path:
+            return {"ok": False}
+        res = blot_measure(blots.open_spec(path))
+        return {"ok": True, **res}
+    if ep == "blot_add_image":
+        spec = blots.clean(b.get("spec") or STATE.blot or {})
+        path = b.get("path") or pick_file("Choose another image of the blot (e.g. the loading control)", types=BLOT_TYPES)
+        if not path:
+            return {"ok": False}
+        blots.load(path)
+        if not any(im["path"] == str(path) for im in spec["images"]):
+            spec["images"].append({"path": str(path), "rotation": 0.0, "invert": "auto"})
+        return {"ok": True, **blot_measure(spec)}
+    if ep == "blot_measure":
+        return blot_measure(b.get("spec") or STATE.blot or {})
+    if ep == "blot_demo":  # a made-up blot with known amounts, boxes already drawn, to try the page
+        d = Path.home() / "Documents" / "Mitosight example blot"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / "Example.tif"
+        meta = blots.synthetic(str(path), light_background=True)
+        spec = blots.default_spec(str(path))
+        spec.update(lanes=meta["lanes"], names=["Control"] + [f"Treatment {i}" for i in range(1, meta["lanes"])])
+        spec["rows"][0].update(name="Protein X", rect=meta["rects"]["target"])
+        spec["rows"][1].update(name="β-actin", rect=meta["rects"]["loading"])
+        return {"ok": True, **blot_measure(spec)}
+    if ep == "blot_close":
+        STATE.blot = None
+        return {"ok": True}
+    if ep == "blot_export":
+        res = blots.analyze(b.get("spec") or STATE.blot or {})
+        if not res["results"]:
+            raise ValueError("Draw a box around the target protein's bands first.")
+        return {"path": str(blots.export_csv(res))}
+    if ep == "blot_save_figure":
+        if not STATE.blot:
+            raise ValueError("Open a blot first.")
+        out = blots.folder_for(STATE.blot)
+        out.mkdir(parents=True, exist_ok=True)
+        name = re.sub(r"[^A-Za-z0-9 _().+-]+", "_", str(b.get("name") or "blot")).strip() or "blot"
+        written = []
+        if b.get("svg"):
+            p = out / f"{name}.svg"
+            p.write_text(b["svg"], encoding="utf-8")
+            written.append(p)
+        if b.get("png"):
+            which = b.get("raster") if b.get("raster") in ("png", "tif", "both") else "png"
+            written += raster_files(base64.b64decode(b["png"].split(",", 1)[-1]), out / name, which)
+        if not written:
+            raise ValueError("Nothing to save.")
+        return {"path": str(written[-1]), "folder": str(out)}
+    raise ValueError("unknown endpoint")
 
 
 def need_exp():
@@ -1163,6 +1239,14 @@ class Handler(BaseHTTPRequestHandler):
                 # cacheable: the page puts a version in the address that changes with gates and results
                 return self._send(200, render.encode(arr, "JPEG", 88, sharp_colour="masks" in layers), "image/jpeg",
                                   {"Cache-Control": "private, max-age=900"})
+            if ep == "blot_image":  # the straightened blot for the Western blots page (display only)
+                from . import blots
+
+                if not STATE.blot:
+                    return self._send(404, b"no blot", "text/plain")
+                im = STATE.blot["images"][int(q.get("i") or 0)]
+                png, _ = blots.preview_png(im["path"], float(q.get("rot", im["rotation"])))
+                return self._send(200, png, "image/png", {"Cache-Control": "private, max-age=600"})
             if ep == "montage":
                 exp = need_results()
                 arr, _ = render.montage(exp, q["key"])
@@ -1407,6 +1491,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(export_montage(b))
             if ep == "save_figure":
                 return self._json(save_figure(b))
+            if ep.startswith("blot_"):
+                return self._json(blot_post(ep, b))
             if ep == "restart":
                 from .updater import UPDATER
 

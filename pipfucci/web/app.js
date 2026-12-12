@@ -6,7 +6,7 @@ const PH_LABEL = ['G1', 'S', 'G2/M', 'Colourless'];
 const PH_COL = ['#3FBF6A', '#E5486E', '#F2C94C', '#8C8C8C'];
 const PH_TXT = ['#5FD487', '#F07C99', '#F2C94C', '#B4BAC2'];
 const GATE_LABEL = ['G1', 'S', 'G2/M', 'Dim'];
-const VIEWS = ['experiment', 'viewer', 'population', 'cells', 'figures', 'drugs'];
+const VIEWS = ['experiment', 'viewer', 'population', 'cells', 'figures', 'drugs', 'blots'];
 const COLORS = ['#7AB0FF', '#F59E5B', '#C59BFF', '#5FD4C4', '#F27FB2', '#B8C46A', '#A0A8B2'];
 
 const S = {
@@ -89,7 +89,7 @@ function updateSteps() {
   $$('.step').forEach((b) => {
     const v = b.dataset.view;
     b.classList.toggle('active', v === S.view);
-    b.disabled = v !== 'experiment' && v !== 'drugs' && !hasResults();  // drug ideas need no experiment
+    b.disabled = v !== 'experiment' && v !== 'drugs' && v !== 'blots' && !hasResults();  // drug ideas and blots need no experiment
     b.setAttribute('aria-current', v === S.view ? 'page' : 'false');
   });
 }
@@ -113,6 +113,7 @@ function render() {
     if (S.view === 'cells') return renderCells();
     if (S.view === 'figures') return renderFigures();
     if (S.view === 'drugs') return renderDrugs();
+    if (S.view === 'blots') return renderBlots();
     return renderExperiment();
   } catch (e) { fail(e); }
 }
