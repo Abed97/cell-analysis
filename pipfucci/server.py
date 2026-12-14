@@ -68,7 +68,6 @@ class AppState:
         self.window = None  # pywebview window, when running as an app
         self.job = None
         self.drug_res = None  # the last drug ranking (Drug ideas page), with any predictions made for it
-        self.blot = None  # the western blot analysis open on the Western blots page (its spec)
         self.progress = {"running": False}
         self.cancel = threading.Event()
         self.lock = threading.RLock()
@@ -526,76 +525,105 @@ def save_figure(b: dict) -> dict:
 BLOT_TYPES = ("Blot images (*.tif;*.tiff;*.png;*.jpg;*.jpeg)", "All files (*.*)")
 
 
-def blot_measure(spec: dict) -> dict:
-    """Measure the Western blots page's analysis, keep it as the open one and save it next to the image."""
-    from . import blots
-
-    res = blots.analyze(spec)
-    STATE.blot = res["spec"]
-    blots.save_spec(res["spec"])
-    res["folder"] = str(blots.folder_for(res["spec"]))
-    return res
-
-
 def blot_post(ep: str, b: dict) -> dict:
+    """The Western blots page: experiments of replicates (blots.py)."""
     import base64
-    import re
 
     from . import blots
 
-    if ep == "blot_open":
-        path = b.get("path") or pick_file("Choose a western blot image", types=BLOT_TYPES)
-        if not path:
-            return {"ok": False}
-        res = blot_measure(blots.open_spec(path))
-        return {"ok": True, **res}
+    name = b.get("name")
+    if ep == "blot_list":
+        return {"experiments": blots.list_experiments(), "root": str(blots.root())}
+    if ep == "blot_new":
+        return blots.analyze(blots.new_experiment(b.get("title") or ""))
+    if ep == "blot_example":
+        return blots.analyze(blots.example())
+    if ep == "blot_load":
+        return blots.analyze(blots.load_exp(name))
+    if ep == "blot_save":
+        e = b.get("exp") or {}
+        if not (blots.folder(e.get("name", "")) / "experiment.json").exists():
+            raise ValueError("That experiment is not there any more.")
+        return blots.analyze(blots.save_exp(e))
+    if ep == "blot_rename":
+        e = blots.load_exp(name)
+        new = str(b.get("title") or "").strip()
+        if not new or new == e["name"]:
+            return blots.analyze(e)
+        if blots.folder(new).exists() and blots.folder(new) != blots.folder(e["name"]):
+            raise ValueError(f"There is already an experiment called “{new}”.")
+        if blots.folder(new) != blots.folder(e["name"]):
+            blots.folder(e["name"]).rename(blots.folder(new))
+        e["name"] = new
+        return blots.analyze(blots.save_exp(e))
     if ep == "blot_add_image":
-        spec = blots.clean(b.get("spec") or STATE.blot or {})
-        path = b.get("path") or pick_file("Choose another image of the blot (e.g. the loading control)", types=BLOT_TYPES)
+        e = blots.load_exp(name)
+        kind = b.get("kind")
+        path = b.get("path") or pick_file("Choose the chemiluminescence image" if kind == "chemi"
+                                          else "Choose the colorimetric image (with the ladder)", types=BLOT_TYPES)
         if not path:
-            return {"ok": False}
-        blots.load(path)
-        if not any(im["path"] == str(path) for im in spec["images"]):
-            spec["images"].append({"path": str(path), "rotation": 0.0, "invert": "auto"})
-        return {"ok": True, **blot_measure(spec)}
-    if ep == "blot_measure":
-        return blot_measure(b.get("spec") or STATE.blot or {})
-    if ep == "blot_demo":  # a made-up blot with known amounts, boxes already drawn, to try the page
-        d = Path.home() / "Documents" / "Mitosight example blot"
-        d.mkdir(parents=True, exist_ok=True)
-        path = d / "Example.tif"
-        meta = blots.synthetic(str(path), light_background=True)
-        spec = blots.default_spec(str(path))
-        spec.update(lanes=meta["lanes"], names=["Control"] + [f"Treatment {i}" for i in range(1, meta["lanes"])])
-        spec["rows"][0].update(name="Protein X", rect=meta["rects"]["target"])
-        spec["rows"][1].update(name="β-actin", rect=meta["rects"]["loading"])
-        return {"ok": True, **blot_measure(spec)}
-    if ep == "blot_close":
-        STATE.blot = None
-        return {"ok": True}
+            return {"cancelled": True}
+        return blots.analyze(blots.add_image(e, int(b.get("rep") or 0), str(b.get("pid")), kind, path))
+    if ep == "blot_remove_image":
+        e = blots.load_exp(name)
+        return blots.analyze(blots.remove_image(e, int(b.get("rep") or 0), str(b.get("pid")), b.get("kind")))
     if ep == "blot_export":
-        res = blots.analyze(b.get("spec") or STATE.blot or {})
-        if not res["results"]:
-            raise ValueError("Draw a box around the target protein's bands first.")
-        return {"path": str(blots.export_csv(res))}
+        an = blots.analyze(blots.load_exp(name))
+        if not an["summary"] and not any(r["results"] for r in an["replicates"]):
+            raise ValueError("Nothing measured yet: add images and draw boxes around the bands first.")
+        return {"path": str(blots.export_csv(an))}
     if ep == "blot_save_figure":
-        if not STATE.blot:
-            raise ValueError("Open a blot first.")
-        out = blots.folder_for(STATE.blot)
+        e = blots.load_exp(name)
+        out = blots.folder(e["name"]) / "Figures"
         out.mkdir(parents=True, exist_ok=True)
-        name = re.sub(r"[^A-Za-z0-9 _().+-]+", "_", str(b.get("name") or "blot")).strip() or "blot"
+        fn = blots._slug(str(b.get("fig") or "figure"))
         written = []
         if b.get("svg"):
-            p = out / f"{name}.svg"
+            p = out / f"{fn}.svg"
             p.write_text(b["svg"], encoding="utf-8")
             written.append(p)
         if b.get("png"):
             which = b.get("raster") if b.get("raster") in ("png", "tif", "both") else "png"
-            written += raster_files(base64.b64decode(b["png"].split(",", 1)[-1]), out / name, which)
+            written += raster_files(base64.b64decode(b["png"].split(",", 1)[-1]), out / fn, which)
         if not written:
             raise ValueError("Nothing to save.")
         return {"path": str(written[-1]), "folder": str(out)}
     raise ValueError("unknown endpoint")
+
+
+def blot_get(ep: str, q: dict) -> bytes:
+    """Pictures for the Western blots page: an image of a replicate's protein, or a strip for the figure."""
+    from . import blots
+
+    e = blots.load_exp(q.get("name", ""))
+    ent = (e["data"].get(str(int(q.get("rep") or 0))) or {}).get(q.get("pid", ""))
+    if not ent:
+        raise ValueError("No image there.")
+    rot = float(q.get("rot", ent["rotation"]))
+    chemi = blots.image_path(e, ent["chemi"]["file"]) if ent.get("chemi") else None
+    if ep == "blot_image":
+        if q.get("kind") == "color":
+            if not ent.get("color"):
+                raise ValueError("No colorimetric image.")
+            color = blots.image_path(e, ent["color"]["file"])
+            if chemi:
+                _, info = blots.load(chemi)
+            else:
+                from PIL import Image
+
+                with Image.open(color) as im:
+                    info = {"width": im.width, "height": im.height}
+            f = blots.preview_factor(info["width"], info["height"])
+            return blots.preview_color(color, rot, (math.ceil(info["width"] / f), math.ceil(info["height"] / f)))
+        if not chemi:
+            raise ValueError("No chemiluminescence image.")
+        return blots.preview_chemi(chemi, rot, ent["invert"])
+    if ep == "blot_crop":
+        if not chemi:
+            raise ValueError("No chemiluminescence image.")
+        box = [float(q[k]) for k in ("x0", "y0", "x1", "y1")]
+        return blots.crop_png(chemi, rot, ent["invert"], box, float(q.get("s") or 1))
+    raise ValueError("unknown picture")
 
 
 def need_exp():
@@ -1239,13 +1267,11 @@ class Handler(BaseHTTPRequestHandler):
                 # cacheable: the page puts a version in the address that changes with gates and results
                 return self._send(200, render.encode(arr, "JPEG", 88, sharp_colour="masks" in layers), "image/jpeg",
                                   {"Cache-Control": "private, max-age=900"})
-            if ep == "blot_image":  # the straightened blot for the Western blots page (display only)
-                from . import blots
-
-                if not STATE.blot:
-                    return self._send(404, b"no blot", "text/plain")
-                im = STATE.blot["images"][int(q.get("i") or 0)]
-                png, _ = blots.preview_png(im["path"], float(q.get("rot", im["rotation"])))
+            if ep in ("blot_image", "blot_crop"):
+                try:
+                    png = blot_get(ep, q)
+                except (ValueError, OSError) as err:
+                    return self._send(404, str(err).encode(), "text/plain")
                 return self._send(200, png, "image/png", {"Cache-Control": "private, max-age=600"})
             if ep == "montage":
                 exp = need_results()

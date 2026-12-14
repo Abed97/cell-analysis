@@ -321,26 +321,47 @@ figures, and a JSON record of every setting and software version, into
 
 ### Western blots (Tools › Western blots)
 
-Band intensities of a western blot, normalised to a loading control, with a bar graph of every lane.
-It needs no experiment. **Open a blot image…** and draw a box around one row of bands (all lanes, with a
-little empty membrane above and below), then another around the loading control (β-actin, GAPDH,
-tubulin, total protein…), on the same image or on a separate exposure added with **Add another image…**.
-The app cuts each box into the number of lanes you set, centres each lane on its band and measures each
-band's volume: the summed intensity above a baseline drawn under the band between the empty membrane above
-and below it, as ImageJ's gel analyser does (or the median of the box's edges, or no background for images
-the imager already corrected). Each protein is divided by the loading control in the same lane and shown
-relative to the lane you set to 1.0 (usually the control). Dark bands on a light background are detected
-and inverted; a tilted blot can be straightened. Saturated bands, bands cut by the box, JPEG or 8-bit
-images and very uneven loading are flagged. Boxes can be moved and resized; more proteins can be added.
-Everything is saved by itself in `<image name> blot analysis/` next to the image (opening the image again
-brings it back), with **Save as CSV** and the graph as PNG/TIFF + SVG. **Try an example blot** opens a
-made-up blot with known amounts. On test blots with known amounts the relative values come out within
-0.5% (16-bit TIFF, also tilted by 2° and straightened) and 2.3% (8-bit JPEG).
+Western blot experiments with replicates, independent of Incucyte experiments. Each **experiment** (kept in
+`~/Documents/Mitosight western blots/<name>/`, with copies of its images, so the originals are never
+changed) has these tabs:
 
-**Best file:** the original 16-bit TIFF from the imager, exported without contrast or brightness
-changes (Bio-Rad Image Lab: File › Export › Export for Analysis; LI-COR, iBright and others: the 16-bit
-TIFF), from the longest exposure in which no band is saturated. Not JPEGs, screenshots or pictures pasted
-into PowerPoint; Bio-Rad `.scn` files must be exported to TIFF first.
+- **Overview & checklist** – the lanes (number, names, the lane set to 1.0, usually the control), the
+  proteins (one is the loading control: β-actin, GAPDH, tubulin, total protein…), the replicates (three
+  by default) and the measurement settings; and a **checklist** of everything still missing: per
+  replicate and protein the chemiluminescence image, the colorimetric (ladder) image and the box around
+  the bands, and the kDa marks on the blots chosen for the final figure. Click any item to go there.
+- **Replicate 1, 2, 3…** – every protein added anywhere gets a place in every replicate for its
+  **chemiluminescence** image (measured; the 16-bit TIFF from the imager) and its **colorimetric** image
+  (the white-light image of the same membrane, showing the prestained ladder). Draw a box around the row
+  of bands; it is cut into lanes centred on the bands, and each lane can be made wider or narrower by
+  dragging its edge. Switch between chemiluminescence, colorimetric and an overlay, straighten a tilted
+  blot, and click the ladder bands to mark their molecular weights (values fill in from the chosen ladder:
+  Bio-Rad Precision Plus, Thermo PageRuler, Spectra, LI-COR Chameleon, Novex Sharp, or typed). Each
+  replicate shows its graphs: every protein divided by the loading control in the same lane, relative
+  to the reference lane.
+- **Final figure** – choose which replicate's blot each protein shows (and its contrast, one linear
+  setting for the whole strip). The figure has the blot strips with lane names on top, protein names on
+  the left and kDa marks on the right (the strip reaches the nearest ladder band if none is inside the
+  box), and a bar graph per protein: mean ± SD or SEM of all replicates, a dot per replicate, and
+  optionally a one-sample t-test of log2(relative intensity) against 0 per lane (* p < 0.05, ** < 0.01,
+  *** < 0.001). Saved at 300 dpi as PNG or TIFF and as SVG (editable in Illustrator, PowerPoint, Word),
+  with a suggested legend and a table of the averages; **Save as CSV** writes every replicate and the
+  averages.
+
+Band volumes are measured as ImageJ's gel analyser does: each lane's summed intensity above a straight
+baseline drawn under the band between the empty membrane above and below it (or the median of the box's
+edges, or no background for images the imager already corrected). Dark bands on a light background are
+detected and inverted. Saturated bands, bands cut by the box, JPEG or 8-bit images and very uneven
+loading are flagged. **Try an example experiment** makes three replicates of p21, cyclin B1 and β-actin
+with known amounts. On test blots with known amounts the relative values come out within 2% (16-bit
+TIFF, also tilted and straightened) and 10% (8-bit JPEG). Analyses made with version 0.1.34 (one blot at
+a time, saved next to the image) are still on disk but are not shown in the new page.
+
+**Best files:** for each protein, the original 16-bit TIFF from the imager, exported without contrast or
+brightness changes (Bio-Rad Image Lab: File › Export › Export for Analysis; LI-COR, iBright and others:
+the 16-bit TIFF), from the longest exposure in which no band is saturated, and the colorimetric image of
+the same membrane. Not JPEGs, screenshots or pictures pasted into PowerPoint; Bio-Rad `.scn` files must be
+exported to TIFF first.
 
 ### Optional AI methods
 

@@ -1,142 +1,192 @@
-"""Western blot densitometry on synthetic blots with known band amounts."""
+"""Western blot experiments on synthetic blots with known band amounts."""
+import io
 import json
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from pipfucci import blots
 
-
-def spec_for(path, meta, **kw):
-    s = blots.default_spec(str(path))
-    s["lanes"] = meta["lanes"]
-    s["rows"][0]["rect"] = meta["rects"]["target"]
-    s["rows"][1]["rect"] = meta["rects"]["loading"]
-    s.update(kw)
-    return s
+AMOUNTS = [1.0, 0.5, 2.0, 1.5, 0.25, 1.0]
+LOADING = [1.0, 0.8, 1.2, 1.0, 0.9, 1.1]
 
 
-AMOUNTS = (1.0, 0.5, 2.0, 1.5, 0.25, 1.0)
+@pytest.fixture(autouse=True)
+def blot_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("PIPFUCCI_BLOTS_DIR", str(tmp_path / "blots"))
 
 
-def rel(res):
-    return np.array([x["relative"] for x in res["results"][0]["lanes"]])
+def build(tmp_path, reps=3, light=False, rotation=0.0, bits=16, peak=20000, noise=None, name="Test"):
+    """An experiment: one target and a loading control, each its own image, in every replicate."""
+    e = blots.new_experiment(name)
+    e["proteins"] = [{"id": "p1", "name": "Target", "role": "target"}, {"id": "p2", "name": "Actin", "role": "loading"}]
+    e = blots.save_exp(e)
+    ext = ".tif" if bits == 16 else ".jpg"
+    truth = []
+    for r in range(reps):
+        z = noise[r] if noise else [1] * 6
+        amts = [a * l * k for a, l, k in zip(AMOUNTS, LOADING, z)]
+        m1 = blots.synthetic_image(str(tmp_path / f"t{r}{ext}"), amts, 37, seed=r, light_background=light,
+                                   rotation=rotation, bits=bits, peak=peak)
+        m2 = blots.synthetic_image(str(tmp_path / f"a{r}{ext}"), LOADING, 42, seed=50 + r, light_background=light,
+                                   rotation=rotation, bits=bits)
+        e = blots.add_image(e, r, "p1", "chemi", str(tmp_path / f"t{r}{ext}"))
+        e = blots.add_image(e, r, "p2", "chemi", str(tmp_path / f"a{r}{ext}"))
+        for pid, m in (("p1", m1), ("p2", m2)):
+            ent = e["data"][str(r)][pid]
+            ent["rect"], ent["rotation"] = m["rect"], -rotation
+        truth.append(np.array([a * k for a, k in zip(AMOUNTS, z)]) / (AMOUNTS[0] * z[0]))
+    return blots.save_exp(e), truth
+
+
+def rel(an, r=0, t=0):
+    return np.array([x["relative"] for x in an["replicates"][r]["results"][t]["lanes"]])
 
 
 @pytest.mark.parametrize("light", [False, True])
-def test_normalised_amounts_are_recovered(tmp_path, light):
-    p = tmp_path / "blot.tif"
-    meta = blots.synthetic(str(p), amounts=AMOUNTS, light_background=light)
-    res = blots.analyze(spec_for(p, meta))
-    assert res["images"][0]["inverted"] is light
-    assert np.allclose(rel(res), np.array(AMOUNTS) / AMOUNTS[0], rtol=0.04), rel(res)
-    # volumes themselves track the true band sums (background removed)
-    vol = np.array([x["target"] for x in res["results"][0]["lanes"]])
-    assert np.allclose(vol, meta["truth"]["target"], rtol=0.06)
-    assert not [w for w in res["warnings"] if "saturated" in w]
+def test_each_replicate_recovers_the_amounts(tmp_path, light):
+    e, truth = build(tmp_path, light=light)
+    an = blots.analyze(e)
+    for r in range(3):
+        assert np.allclose(rel(an, r), truth[r], rtol=0.02), rel(an, r)
+        assert an["replicates"][r]["rows"]["p1"]["inverted"] is light
+    assert not any("saturated" in w for rep in an["replicates"] for w in rep["warnings"])
 
 
-def test_background_methods_agree_and_none_does_not(tmp_path):
-    p = tmp_path / "blot.tif"
-    meta = blots.synthetic(str(p), amounts=AMOUNTS)
-    truth = np.array(AMOUNTS) / AMOUNTS[0]
-    assert np.allclose(rel(blots.analyze(spec_for(p, meta, background="edges"))), truth, rtol=0.05)
-    # without background subtraction the uneven background squashes the differences
-    flat = rel(blots.analyze(spec_for(p, meta, background="none")))
-    assert abs(flat[2] - 2.0) > 0.3
+def test_average_sd_and_test_across_replicates(tmp_path):
+    noise = [[1, 1.1, 0.9, 1.05, 0.95, 1], [1, 0.9, 1.1, 0.95, 1.05, 1], [1, 1.0, 1.0, 1.0, 1.0, 1]]
+    e, truth = build(tmp_path, noise=noise)
+    an = blots.analyze(e)
+    lanes = an["summary"][0]["lanes"]
+    want = np.mean(truth, axis=0)
+    assert np.allclose([x["mean"] for x in lanes], want, rtol=0.02)
+    assert lanes[0]["mean"] == pytest.approx(1.0) and lanes[0]["p"] is None and lanes[0]["n"] == 3
+    assert abs(lanes[2]["sd"] - np.std([t[2] for t in truth], ddof=1)) < 0.03
+    assert lanes[2]["p"] < 0.05 and lanes[5]["p"] is None or lanes[5]["p"] > 0.05  # 2-fold vs unchanged
 
 
-def test_tilted_blot_measured_after_straightening(tmp_path):
-    p = tmp_path / "tilted.tif"
-    meta = blots.synthetic(str(p), amounts=AMOUNTS, rotation=2.0)
-    s = spec_for(p, meta)
-    s["images"][0]["rotation"] = -2.0
-    assert np.allclose(rel(blots.analyze(s)), np.array(AMOUNTS) / AMOUNTS[0], rtol=0.06)
+def test_tilted_blots_straightened(tmp_path):
+    e, truth = build(tmp_path, reps=1, rotation=2.0)
+    assert np.allclose(rel(blots.analyze(e)), truth[0], rtol=0.03)
 
 
-def test_saturation_and_8bit_jpeg_warnings(tmp_path):
-    p = tmp_path / "burnt.tif"
-    meta = blots.synthetic(str(p), amounts=AMOUNTS, peak=45000)  # lanes 3 and 4 clip at 65,535
-    res = blots.analyze(spec_for(p, meta))
-    sat = [w for w in res["warnings"] if "saturated" in w]
-    assert sat and "lane 3, 4." in sat[0]
-    j = tmp_path / "blot.jpg"
-    meta = blots.synthetic(str(j), amounts=AMOUNTS, bits=8)
-    res = blots.analyze(spec_for(j, meta))
-    assert any("JPEG" in w for w in res["warnings"]) and any("8-bit" in w for w in res["warnings"])
-    assert np.allclose(rel(res), np.array(AMOUNTS) / AMOUNTS[0], rtol=0.12)
+def test_saturation_and_jpeg_warnings(tmp_path):
+    e, _ = build(tmp_path, reps=1, peak=45000)
+    w = blots.analyze(e)["replicates"][0]["warnings"]
+    assert any("saturated pixels in lane 3, 4;" in x for x in w)
+    e, truth = build(tmp_path, reps=1, bits=8, name="Jpeg")
+    an = blots.analyze(e)
+    assert any("JPEG" in x for x in an["replicates"][0]["warnings"])
+    assert np.allclose(rel(an), truth[0], rtol=0.1)
 
 
-def test_band_cut_by_the_box_is_flagged(tmp_path):
-    p = tmp_path / "blot.tif"
-    meta = blots.synthetic(str(p), amounts=AMOUNTS)
-    s = spec_for(p, meta)
-    x0, y0, x1, y1 = s["rows"][0]["rect"]
-    s["rows"][0]["rect"] = [x0, y0, x1, 132]  # the box ends at the band's middle
-    assert any("touches" in w for w in blots.analyze(s)["warnings"])
+def test_custom_lane_widths_are_used(tmp_path):
+    e, truth = build(tmp_path, reps=1)
+    an = blots.analyze(e)
+    lanes = an["replicates"][0]["rows"]["p1"]["lanes"]
+    # narrow lane 3 to half its width: its band is cut, so its volume drops
+    custom = [[ln["x0"], ln["x1"]] for ln in lanes]
+    mid = (custom[2][0] + custom[2][1]) / 2
+    custom[2] = [mid - 10, mid + 10]
+    e["data"]["0"]["p1"]["lanes"] = custom
+    an2 = blots.analyze(blots.save_exp(e))
+    assert an2["replicates"][0]["rows"]["p1"]["custom"]
+    assert an2["replicates"][0]["rows"]["p1"]["lanes"][2]["volume"] < 0.6 * lanes[2]["volume"]
+    e["lanes"] = 5  # a different lane count drops the custom lanes
+    assert blots.save_exp(e)["data"]["0"]["p1"]["lanes"] is None
 
 
-def test_separate_loading_control_image_and_reference_lane(tmp_path):
-    p = tmp_path / "blot.tif"
-    meta = blots.synthetic(str(p), amounts=AMOUNTS)
-    q = tmp_path / "actin.tif"
-    blots.synthetic(str(q), amounts=AMOUNTS)
-    s = spec_for(p, meta, reference=2)
-    s["images"].append({"path": str(q), "rotation": 0, "invert": "auto"})
-    s["rows"][1]["image"] = 1
-    r = rel(blots.analyze(s))
-    assert np.allclose(r, np.array(AMOUNTS) / AMOUNTS[2], rtol=0.04) and abs(r[2] - 1) < 1e-9
+def test_checklist_and_figure_picks(tmp_path):
+    e, _ = build(tmp_path, reps=2)
+    ck = blots.checklist(e)
+    # 3 replicates (2 filled) x 2 proteins x 3 items + 2 kDa + loading + target; no colorimetric images yet
+    assert ck["total"] == 3 * 2 * 3 + 2 + 2
+    assert sum("colorimetric" in m["text"] for m in ck["missing"]) == 6
+    assert sum("chemiluminescence" in m["text"] for m in ck["missing"]) == 2  # replicate 3
+    assert sum("kDa" in m["text"] for m in ck["missing"]) == 2
+    e = blots.add_image(e, 1, "p1", "color", str(tmp_path / "t1.tif"))
+    e["data"]["1"]["p1"]["marks"] = [{"y": 120, "kda": 50}, {"y": 200, "kda": 37}]
+    e["figure"]["pick"]["p1"] = 1
+    e = blots.save_exp(e)
+    ck = blots.checklist(e)
+    assert ck["kda"]["p1"] and not ck["kda"]["p2"]
+    an = blots.analyze(e)
+    f = {x["id"]: x for x in an["figure"]}
+    assert f["p1"]["replicate"] == 1 and f["p2"]["replicate"] == 0 and len(f["p1"]["centers"]) == 6
+    assert f["p1"]["choices"] == [0, 1]
+    e["proteins"] = [p for p in e["proteins"] if p["role"] == "target"]
+    assert any("loading control" in m["text"] for m in blots.checklist(blots.save_exp(e))["missing"])
 
 
-def test_no_loading_control_and_saved_spec_round_trip(tmp_path):
-    p = tmp_path / "blot.tif"
-    meta = blots.synthetic(str(p), amounts=AMOUNTS)
-    s = spec_for(p, meta)
-    s["rows"][1]["rect"] = None
-    res = blots.analyze(s)
-    assert any("not normalised" in w for w in res["warnings"]) and res["results"][0]["normalised"] is False
-    blots.save_spec(res["spec"])
-    again = blots.open_spec(str(p))
-    assert again["rows"][0]["rect"] == res["spec"]["rows"][0]["rect"]
-    csvp = blots.export_csv(blots.analyze(spec_for(p, meta)))
-    text = csvp.read_text()
-    assert "relative to lane 1" in text and "Target protein volume" in text
-    json.dumps(res, allow_nan=False)
+def test_images_are_copied_and_replaced(tmp_path):
+    e, _ = build(tmp_path, reps=1)
+    imgs = blots.folder("Test") / "images"
+    first = e["data"]["0"]["p1"]["chemi"]["file"]
+    assert (imgs / first).exists()
+    e = blots.add_image(e, 0, "p1", "chemi", str(tmp_path / "a0.tif"))  # a new picture for the same slot
+    assert e["data"]["0"]["p1"]["rect"] is None and not (imgs / first).exists()
+    e = blots.remove_image(e, 0, "p1", "chemi")
+    assert "p1" not in e["data"]["0"]
+    assert (tmp_path / "t0.tif").exists()  # the original is never touched
+
+
+def test_previews_and_figure_strip(tmp_path):
+    e, _ = build(tmp_path, reps=1)
+    ent = e["data"]["0"]["p1"]
+    path = blots.image_path(e, ent["chemi"]["file"])
+    im = Image.open(io.BytesIO(blots.preview_chemi(path, 0)))
+    w, h = im.size
+    assert im.mode == "L" and np.asarray(im).mean() > 128  # dark bands on light
+    lad = tmp_path / "lad.png"
+    blots.synthetic_ladder(str(lad), (w, h))
+    assert Image.open(io.BytesIO(blots.preview_color(lad, 1.5, (w, h)))).size == (w, h)
+    strip = Image.open(io.BytesIO(blots.crop_png(path, 0, "auto", ent["rect"], 1.0)))
+    x0, y0, x1, y1 = ent["rect"]
+    assert strip.size == (x1 - x0, y1 - y0)
+    darker = Image.open(io.BytesIO(blots.crop_png(path, 0, "auto", ent["rect"], 2.0)))
+    assert np.asarray(darker).mean() < np.asarray(strip).mean()
+
+
+def test_example_experiment(tmp_path):
+    e = blots.example()
+    an = blots.analyze(e)
+    ck = an["checklist"]
+    assert [m["text"] for m in ck["missing"] if "colorimetric" in m["text"]] == ["Replicate 3 · Cyclin B1: colorimetric (ladder) image"]
+    p21 = an["summary"][0]["lanes"]
+    assert p21[3]["mean"] > 3 and an["summary"][1]["lanes"][3]["mean"] < 0.4
+    assert len(an["figure"]) == 3 and all(f["marks"] for f in an["figure"])
+    json.dumps(an, allow_nan=False)
+    assert blots.export_csv(an).read_text(encoding="utf-8-sig").count("p21") >= 6
 
 
 def test_proprietary_format_explains_how_to_export(tmp_path):
+    e = blots.new_experiment("X")
     p = tmp_path / "blot.scn"
     p.write_bytes(b"x")
     with pytest.raises(ValueError, match="Export for Analysis"):
-        blots.open_spec(str(p))
+        blots.add_image(e, 0, "p1", "chemi", str(p))
 
 
-def test_preview_is_reduced_by_a_whole_factor(tmp_path):
-    p = tmp_path / "big.tif"
-    import tifffile
-    tifffile.imwrite(str(p), (np.random.default_rng(0).random((3000, 2000)) * 60000).astype(np.uint16))
-    png, f = blots.preview_png(str(p), 0)
-    from PIL import Image
-    import io
-    im = Image.open(io.BytesIO(png))
-    assert f == 3 and im.size == (667, 1000)
-
-
-def test_page_endpoints_open_measure_save(tmp_path):
+def test_page_endpoints(tmp_path):
     from pipfucci import server
 
-    p = tmp_path / "blot.tif"
-    meta = blots.synthetic(str(p), amounts=AMOUNTS)
-    r = server.blot_post("blot_open", {"path": str(p)})
-    assert r["ok"] and r["results"] == [] and r["images"][0]["factor"] == 1
-    spec = r["spec"]
-    spec["rows"][0]["rect"], spec["rows"][1]["rect"] = meta["rects"]["target"], meta["rects"]["loading"]
-    r = server.blot_post("blot_measure", {"spec": spec})
-    assert abs(r["results"][0]["lanes"][2]["relative"] - 2.0) < 0.05
-    assert (tmp_path / "blot blot analysis" / "blot.json").exists()
-    again = server.blot_post("blot_open", {"path": str(p)})  # opening it again brings the boxes back
-    assert again["results"][0]["lanes"][2]["relative"] == r["results"][0]["lanes"][2]["relative"]
-    assert server.blot_post("blot_export", {"spec": spec})["path"].endswith("band intensities.csv")
+    blots.synthetic_image(str(tmp_path / "t.tif"), AMOUNTS, 37)
+    an = server.blot_post("blot_new", {"title": "Mine"})
+    assert an["exp"]["name"] == "Mine" and an["checklist"]["done"] == 2  # a target and a loading control are set up
+    an = server.blot_post("blot_add_image", {"name": "Mine", "rep": 0, "pid": "p1", "kind": "chemi", "path": str(tmp_path / "t.tif")})
+    e = an["exp"]
+    e["data"]["0"]["p1"]["rect"] = [80, 100, 620, 170]
+    e["names"] = ["Ctrl", "A", "B", "C", "D", "E"]
+    an = server.blot_post("blot_save", {"exp": e})
+    assert an["replicates"][0]["rows"]["p1"]["lanes"] and an["exp"]["names"][0] == "Ctrl"
+    assert server.blot_post("blot_list", {})["experiments"][0]["name"] == "Mine"
+    png = server.blot_get("blot_image", {"name": "Mine", "rep": "0", "pid": "p1"})
+    assert png[:4] == b"\x89PNG"
+    png = server.blot_get("blot_crop", {"name": "Mine", "rep": "0", "pid": "p1", "x0": "80", "y0": "100", "x1": "620", "y1": "170"})
+    assert png[:4] == b"\x89PNG"
+    an = server.blot_post("blot_rename", {"name": "Mine", "title": "Mine 2"})
+    assert an["exp"]["name"] == "Mine 2" and (blots.root() / "Mine 2" / "images").is_dir()
     svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'
-    out = server.blot_post("blot_save_figure", {"name": "Target per lane", "svg": svg})
-    assert out["path"].endswith("Target per lane.svg")
+    assert server.blot_post("blot_save_figure", {"name": "Mine 2", "fig": "Final figure", "svg": svg})["path"].endswith("Final figure.svg")
+    assert server.blot_post("blot_export", {"name": "Mine 2"})["path"].endswith("band intensities.csv")
