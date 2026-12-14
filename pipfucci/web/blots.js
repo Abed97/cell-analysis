@@ -523,12 +523,16 @@ function wbFinalHTML() {
       <label class="small"><input type="checkbox" id="wb-pts" ${e.figure.points ? 'checked' : ''}> Show each replicate as a dot</label>
       <label class="small"><input type="checkbox" id="wb-stats" ${e.figure.stats === 'ttest' ? 'checked' : ''}> Show significance against ${esc(e.names[e.reference])} (one-sample t-test of log2 ratios)</label>
     </section>
-    <section class="card wb-figprev"><div class="card-head"><div><h2>Final figure</h2><p>Saved at 300 dpi (PNG or TIFF) and as SVG, which stays sharp at any size in Illustrator, PowerPoint or Word.</p></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">${rasterChooser()}<button class="btn primary" id="wb-figsave">${ICON.down} Save ${figFilesLabel()}</button></div></div>
+    <section class="card wb-figprev"><div class="card-head"><div><h2>Final figure</h2><p>A TIFF is what most journals ask for; the SVG stays sharp at any size in Illustrator, PowerPoint or Word. Insert it at 100%: the text is then 7–9 pt.</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${rasterChooser()}<select class="input" id="wb-dpi" aria-label="Resolution" style="width:auto">${[300, 600].map((d) => `<option value="${d}" ${e.figure.dpi === d ? 'selected' : ''}>${d} dpi</option>`).join('')}</select><button class="btn primary" id="wb-figsave">${ICON.down} Save ${figFilesLabel()}</button></div></div>
+      <div class="small muted" id="wb-figsize"></div>
       <div class="wb-fig" id="wb-fig"><p class="muted">Building the figure…</p></div>
       ${legend ? `<div><div class="small muted" style="margin-bottom:4px">A legend to start from:</div><p class="wb-legend">${legend}</p></div>` : ''}
     </section></div>
-    ${table ? `<section class="card"><h2>Averages</h2>${table}</section>` : ''}`;
+    ${table ? `<section class="card"><h2>Averages</h2>${table}</section>` : ''}
+    <section class="card"><div class="card-head"><div><h2>Uncropped blots</h2><p>Most journals ask for the full, uncropped blot behind every cropped one, as a supplementary figure or source data. This sheet shows every replicate’s whole chemiluminescence image with the same contrast as the figure: a solid box marks the part shown in the figure, a dashed box the bands measured, with lane numbers and kDa.</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="wb-uncshow">Preview</button><button class="btn" id="wb-uncsave">${ICON.down} Save uncropped blots</button></div></div>
+      <div class="wb-fig" id="wb-unc" hidden></div></section>`;
 }
 
 function wbBindFinal() {
@@ -540,25 +544,60 @@ function wbBindFinal() {
   $('#wb-stats').onchange = (ev) => wbSave((x) => { x.figure.stats = ev.target.checked ? 'ttest' : 'none'; });
   $$('[data-tab-go]').forEach((b) => b.onclick = () => { W.tab = 'overview'; renderBlots(); });
   bindRasterChooser(() => { const b = $('#wb-figsave'); if (b) b.innerHTML = `${ICON.down} Save ${figFilesLabel()}`; });
-  $('#wb-figsave').onclick = async () => {
-    const svg = W.figSvg;
-    if (!svg) return toast('The figure is still being built.');
-    let png = null;
-    try { png = await wbFigPng(); } catch (err) { /* the SVG is still saved */ }
+  $('#wb-dpi').onchange = (ev) => wbSave((x) => { x.figure.dpi = +ev.target.value; });
+  $('#wb-figsave').onclick = () => {
+    if (!W.figSvg) return toast('The figure is still being built.');
+    wbSaveSheet(W.figSvg, W.figRaster, `${e.name} figure`, 'the figure');
+  };
+  $('#wb-uncshow').onclick = async () => {
+    const host = $('#wb-unc');
+    host.hidden = false; host.innerHTML = '<p class="muted">Building the sheet…</p>';
+    try { const u = await wbBuildUncropped(); host.innerHTML = u ? u.svg : '<p class="muted">No chemiluminescence images yet.</p>'; } catch (err) { host.innerHTML = `<p class="muted">Could not build the sheet: ${esc(err.message || String(err))}</p>`; }
+  };
+  $('#wb-uncsave').onclick = async () => {
+    const b = $('#wb-uncsave'); b.disabled = true;
     try {
-      const r = await api('blot_save_figure', { name: e.name, fig: `${e.name} figure`, svg: '<?xml version="1.0" encoding="UTF-8"?>\n' + svg, png, raster: figRaster() });
-      toast(png ? `Saved the figure (${figFilesLabel()}).` : 'Saved the figure as SVG (it could not be drawn as a picture here).', { action: { label: 'Show in Finder', fn: () => api('reveal', { path: r.path }).catch(fail) }, ms: 12000 });
-    } catch (err) { fail(err); }
+      const u = await wbBuildUncropped();
+      if (!u) return toast('No chemiluminescence images yet.');
+      await wbSaveSheet(u.svg, u.raster, `${e.name} uncropped blots`, 'the uncropped blots');
+    } catch (err) { fail(err); } finally { b.disabled = false; }
   };
   wbBuildFigure();
 }
 
-async function wbCrop(fx, box) {
+async function wbSaveSheet(svg, raster, fig, what) {
+  const e = wbExp(), dpi = e.figure.dpi || 300;
+  let png = null;
+  try { png = await wbFigPng(raster, dpi / 96); } catch (err) { /* the SVG is still saved */ }
+  try {
+    const r = await api('blot_save_figure', { name: e.name, fig, svg: '<?xml version="1.0" encoding="UTF-8"?>\n' + svg, png, raster: figRaster(), dpi });
+    toast(png ? `Saved ${what} (${figFilesLabel()}, ${dpi} dpi).` : `Saved ${what} as SVG (it could not be drawn as a picture here).`, { action: { label: 'Show in Finder', fn: () => api('reveal', { path: r.path }).catch(fail) }, ms: 12000 });
+  } catch (err) { fail(err); }
+}
+
+// the part of a blot that goes in the figure: the lanes' width, and the box's height reaching the nearest
+// ladder band above and below when none is inside it
+function wbStripBox(fx) {
+  const n = wbExp().lanes, c = fx.centers;
+  const pitch = n > 1 ? (c[n - 1] - c[0]) / (n - 1) : fx.rect[2] - fx.rect[0];
+  let y0 = fx.rect[1], y1 = fx.rect[3];
+  if (!fx.marks.some((mk) => mk.y >= y0 && mk.y <= y1) && fx.marks.length) {
+    const h = y1 - y0;
+    const up = fx.marks.filter((mk) => mk.y < y0 && y0 - mk.y <= 2.5 * h).pop();
+    const dn = fx.marks.find((mk) => mk.y > y1 && mk.y - y1 <= 2.5 * h);
+    if (up) y0 = up.y - 4;
+    if (dn) y1 = dn.y + 4;
+  }
+  return { box: [c[0] - pitch / 2, y0, c[n - 1] + pitch / 2, y1], pitch };
+}
+
+async function wbCrop(fx, box, levels = null) {
   const W = S.wb, e = wbExp();
   const ent = wbEnt(fx.replicate, fx.id);
-  const key = [fx.id, fx.replicate, ent.chemi.file, ent.rotation, ent.invert, ...box.map((v) => Math.round(v)), fx.strength].join('|');
+  const key = [fx.id, fx.replicate, ent.chemi.file, ent.rotation, ent.invert, ...box.map((v) => Math.round(v)), ...(levels || []).map((v) => Math.round(v)), fx.strength].join('|');
   if (W.crops[key]) return W.crops[key];
-  const q = `/api/blot_crop?name=${encodeURIComponent(e.name)}&rep=${fx.replicate}&pid=${fx.id}&x0=${box[0]}&y0=${box[1]}&x1=${box[2]}&y1=${box[3]}&s=${fx.strength}`;
+  let q = `/api/blot_crop?name=${encodeURIComponent(e.name)}&rep=${fx.replicate}&pid=${fx.id}&x0=${box[0]}&y0=${box[1]}&x1=${box[2]}&y1=${box[3]}&s=${fx.strength}`;
+  if (levels) q += `&lx0=${levels[0]}&ly0=${levels[1]}&lx1=${levels[2]}&ly1=${levels[3]}`;
   const resp = await fetch(q);
   if (!resp.ok) throw new Error(await resp.text());
   const blob = await resp.blob();
@@ -585,28 +624,21 @@ async function wbBuildFigure() {
   const rasters = [];
   try {
     for (const fx of strips) {
-      const c = fx.centers;
-      const pitch = n > 1 ? (c[n - 1] - c[0]) / (n - 1) : fx.rect[2] - fx.rect[0];
+      const { box, pitch } = wbStripBox(fx);
       const a = P / pitch;                                 // figure px per image px
-      let y0 = fx.rect[1], y1 = fx.rect[3];
-      if (!fx.marks.some((mk) => mk.y >= y0 && mk.y <= y1) && fx.marks.length) {
-        // no ladder band inside the box: reach the nearest one above and below
-        const h = y1 - y0;
-        const up = fx.marks.filter((mk) => mk.y < y0 && y0 - mk.y <= 2.5 * h).pop();
-        const dn = fx.marks.find((mk) => mk.y > y1 && mk.y - y1 <= 2.5 * h);
-        if (up) y0 = up.y - 4;
-        if (dn) y1 = dn.y + 4;
-      }
-      const url = await wbCrop(fx, [c[0] - pitch / 2, y0, c[n - 1] + pitch / 2, y1]);
+      const y0 = box[1], y1 = box[3];
+      const url = await wbCrop(fx, box);
       if (ver !== W.figVer) return;
       const h = Math.max(12, (y1 - y0) * a);
       parts += `<text x="${nameW}" y="${r1(y + h / 2 + 4)}" font-size="11" text-anchor="end" fill="#000">${esc(fx.name)}</text>`;
       imgs += `<image xlink:href="${url}" x="${X0}" y="${r1(y)}" width="${stripW}" height="${r1(h)}" preserveAspectRatio="none"/>`;
       rasters.push({ url, x: X0, y, w: stripW, h });
       parts += `<rect x="${X0}" y="${r1(y)}" width="${stripW}" height="${r1(h)}" fill="none" stroke="#000" stroke-width="0.75"/>`;
-      fx.marks.filter((mk) => mk.y >= y0 && mk.y <= y1).forEach((mk) => {
+      const inside = fx.marks.filter((mk) => mk.y >= y0 && mk.y <= y1).sort((u, v) => u.y - v.y);
+      const ly = wbSpread(inside.map((mk) => y + (mk.y - y0) * a), 10.5);
+      inside.forEach((mk, i) => {
         const my = y + (mk.y - y0) * a;
-        parts += `<path d="M${X0 + stripW} ${r1(my)}h5" stroke="#000" stroke-width="0.75"/><text x="${X0 + stripW + 8}" y="${r1(my + 3.5)}" font-size="9.5" fill="#000">${+mk.kda} kDa</text>`;
+        parts += `<path d="M${X0 + stripW} ${r1(my)}h4l2 ${r1(ly[i] - my)}h1" fill="none" stroke="#000" stroke-width="0.75"/><text x="${X0 + stripW + 9}" y="${r1(ly[i] + 3.5)}" font-size="9.5" fill="#000">${+mk.kda} kDa</text>`;
         kdaW = Math.max(kdaW, 14 + `${+mk.kda} kDa`.length * 5.6);
       });
       y += h + 7;
@@ -617,12 +649,14 @@ async function wbBuildFigure() {
   const gBand = clamp(Math.round(240 / n), 22, 40), gL = 52, gT = 22, gH = 150;
   const gB = longest > 4 ? 18 + Math.min(80, longest * 5.2) : 26;
   const gW = gL + n * gBand + 10;
-  const gy = strips.length ? y + 22 : 0;
+  const gy0 = strips.length ? y + 22 : 0;
+  const graphH = gT + gH + gB;
+  const perRow = Math.max(1, Math.floor((WB_PAGE + 24) / (gW + 24)));
   const lc = e.proteins.find((p) => p.role === 'loading');
   const err = e.figure.error;
   let graphs = '';
   sum.forEach((t, k) => {
-    const gx = k * (gW + 24);
+    const gx = (k % perRow) * (gW + 24), gy = gy0 + Math.floor(k / perRow) * (graphH + 10);
     const hi = Math.max(1, ...t.lanes.map((x) => (x.mean || 0) + (x[err] || 0)), ...(e.figure.points ? t.lanes.flatMap((x) => x.values) : []));
     const { ymax, ticks } = niceTicks(hi * 1.18, 4);
     const sy = (v) => gy + gT + gH - (v / ymax) * gH;
@@ -652,10 +686,10 @@ async function wbBuildFigure() {
     });
     graphs += g;
   });
-  const graphH = sum.length ? gT + gH + gB : 0;
+  const rowsG = Math.ceil(sum.length / perRow);
   const blotW = strips.length ? Math.max(X0 + stripW + kdaW, X0 + stripW + longest * 4.6) : 0;
-  const Wd = Math.ceil(Math.max(blotW, sum.length ? sum.length * (gW + 24) - 24 : 0) + 6);
-  const Hd = Math.ceil((sum.length ? gy + graphH : y) + 4);
+  const Wd = Math.ceil(Math.max(blotW, sum.length ? Math.min(sum.length, perRow) * (gW + 24) - 24 : 0) + 6);
+  const Hd = Math.ceil((sum.length ? gy0 + rowsG * (graphH + 10) - 10 : y) + 4);
   const open = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${Wd} ${Hd}" width="${Wd}" height="${Hd}" font-family="${FF}" role="img" aria-label="${esc(e.name)}: western blots and band intensities">`;
   const svg = `${open}<rect width="${Wd}" height="${Hd}" fill="#fff"/>${imgs}${lanes}${parts}${graphs}</svg>`;
   W.figSvg = svg;
@@ -663,14 +697,99 @@ async function wbBuildFigure() {
   // pictures (some browsers refuse to read back an SVG that contains pictures)
   W.figRaster = { w: Wd, h: Hd, strips: rasters, overlay: `${open}${lanes}${parts}${graphs}</svg>` };
   host.innerHTML = svg;
+  const sz = $('#wb-figsize');
+  if (sz) sz.textContent = wbSizeText(Wd, Hd);
+}
+
+// every replicate's whole chemiluminescence image, as journals ask for: the same contrast as the figure, a
+// solid box around what the figure shows, a dashed one around the bands measured, lane numbers and kDa
+async function wbBuildUncropped() {
+  const W = S.wb, e = wbExp(), an = W.an;
+  const figById = Object.fromEntries(an.figure.map((x) => [x.id, x]));
+  const cells = [];
+  e.proteins.forEach((p) => e.replicates.forEach((_, r) => {
+    const m = ((an.replicates[r] || {}).rows || {})[p.id], ent = wbEnt(r, p.id);
+    if (m && ent && ent.chemi) cells.push({ p, r, m, ent });
+  }));
+  if (!cells.length) return null;
+  const CW = 170, KW = 46, GAP = 18, TH = 16, MAXH = 230;
+  const cols = Math.max(1, Math.min(e.replicates.length, Math.floor((WB_PAGE + GAP) / (CW + KW + GAP))));
+  let y = 26, imgs = '', parts = `<text x="0" y="14" font-size="11.5" font-weight="bold" fill="#000">${esc(e.name)}: uncropped blots</text>`;
+  const strips = [];
+  for (const p of e.proteins) {
+    const pc = cells.filter((c) => c.p.id === p.id);
+    for (let k = 0; k < pc.length; k += cols) {
+      let rowH = 0;
+      for (const [j, c] of pc.slice(k, k + cols).entries()) {
+        const x = j * (CW + KW + GAP), im = c.m.image;
+        let a = CW / im.width;
+        if (im.height * a > MAXH) a = MAXH / im.height;
+        const w = im.width * a, h = im.height * a, top = y + TH;
+        const fx = figById[p.id], inFig = !!fx && fx.replicate === c.r;
+        const sb = inFig ? wbStripBox(fx).box : null;
+        const url = await wbCrop({ id: p.id, replicate: c.r, strength: e.figure.strength[p.id] || 1 }, [0, 0, im.width, im.height], sb || c.m.rect || null);
+        const rot = Math.abs(c.ent.rotation || 0) >= 0.05 ? ` · straightened ${(+c.ent.rotation).toFixed(1)}°` : '';
+        parts += `<text x="${x}" y="${y + 10}" font-size="8.5" fill="#000"><tspan font-weight="bold">${esc(p.name)}</tspan> · ${esc(e.replicates[c.r])}${inFig ? ' (in the figure)' : ''}${rot}</text>`;
+        imgs += `<image xlink:href="${url}" x="${x}" y="${r1(top)}" width="${r1(w)}" height="${r1(h)}" preserveAspectRatio="none"/>`;
+        strips.push({ url, x, y: top, w, h });
+        parts += `<rect x="${x}" y="${r1(top)}" width="${r1(w)}" height="${r1(h)}" fill="none" stroke="#000" stroke-width="0.6"/>`;
+        const bx = (v) => r1(x + v * a), by = (v) => r1(top + v * a);
+        if (c.m.rect) {
+          const [x0, y0, x1, y1] = c.m.rect;
+          parts += `<rect x="${bx(x0)}" y="${by(y0)}" width="${r1((x1 - x0) * a)}" height="${r1((y1 - y0) * a)}" fill="none" stroke="#1F5FBF" stroke-width="0.9" stroke-dasharray="3 2"/>`;
+          (c.m.lanes || []).forEach((ln, i) => { parts += `<text x="${bx((ln.x0 + ln.x1) / 2)}" y="${r1(Math.max(top + 7, top + y0 * a - 2.5))}" font-size="6.5" text-anchor="middle" fill="#1F5FBF">${i + 1}</text>`; });
+        }
+        if (sb) parts += `<rect x="${bx(sb[0])}" y="${by(sb[1])}" width="${r1((sb[2] - sb[0]) * a)}" height="${r1((sb[3] - sb[1]) * a)}" fill="none" stroke="#D62828" stroke-width="1.2"/>`;
+        const mks = [...(c.ent.marks || [])].sort((u, v) => u.y - v.y), ly = wbSpread(mks.map((mk) => top + mk.y * a), 8);
+        mks.forEach((mk, i) => {
+          const my = top + mk.y * a;
+          parts += `<path d="M${r1(x + w)} ${r1(my)}h3l2 ${r1(ly[i] - my)}h1" fill="none" stroke="#000" stroke-width="0.7"/><text x="${r1(x + w + 8)}" y="${r1(ly[i] + 2.6)}" font-size="7" fill="#000">${+mk.kda} kDa</text>`;
+        });
+        rowH = Math.max(rowH, TH + h);
+      }
+      y += rowH + 14;
+    }
+  }
+  const note = `Whole chemiluminescence images, dark bands on white, each with one linear contrast for the whole image, the same as in the figure; nothing else changed. Red box: the part shown in the figure. Dashed blue box: the bands measured. Lanes: ${e.names.map((nm, i) => `${i + 1} ${nm}`).join(', ')}.`;
+  const lines = [];
+  let ln = '';
+  note.split(' ').forEach((wd) => { if ((ln + ' ' + wd).length > 140) { lines.push(ln); ln = wd; } else ln = ln ? `${ln} ${wd}` : wd; });
+  lines.push(ln);
+  lines.forEach((t, i) => { parts += `<text x="0" y="${r1(y + 4 + i * 11)}" font-size="8" fill="#000">${esc(t)}</text>`; });
+  y += 4 + lines.length * 11;
+  const Wd = Math.ceil(Math.max(cols * (CW + KW + GAP) - GAP, Math.min(WB_PAGE, 140 * 4.3)) + 4), Hd = Math.ceil(y + 4);
+  const open = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${Wd} ${Hd}" width="${Wd}" height="${Hd}" font-family="${FF}" role="img" aria-label="${esc(e.name)}: uncropped blots">`;
+  return { svg: `${open}<rect width="${Wd}" height="${Hd}" fill="#fff"/>${imgs}${parts}</svg>`, raster: { w: Wd, h: Hd, strips, overlay: `${open}${parts}</svg>` } };
+}
+
+// label positions for sorted ys, at least `gap` apart, kept centred on the marks they belong to
+function wbSpread(ys, gap) {
+  const out = [...ys];
+  for (let it = 0; it < 20; it++) {
+    let moved = false;
+    for (let i = 1; i < out.length; i++) {
+      const d = out[i] - out[i - 1];
+      if (d < gap) { const m = (gap - d) / 2; out[i - 1] -= m; out[i] += m; moved = true; }
+    }
+    if (!moved) break;
+  }
+  return out;
+}
+
+const WB_PAGE = 692;   // a two-column journal page, 183 mm, in px at 96 dpi
+function wbSizeText(w, h) {
+  const mm = (v) => Math.round(v / 96 * 25.4);
+  const W = mm(w);
+  const fit = W <= 89 ? 'fits one column (89 mm)' : W <= 120 ? 'fits 1.5 columns (120 mm)' : W <= 183 ? 'fits two columns, the full page width (183 mm)'
+    : 'wider than a journal page (183 mm): scaled down to fit, the text gets smaller';
+  return `${W} × ${mm(h)} mm at 100%, ${fit}.`;
 }
 
 function wbImg(src) {
   return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('Could not draw the figure as a picture')); im.src = src; });
 }
 
-async function wbFigPng(scale = 300 / 96) {
-  const R = S.wb.figRaster;
+async function wbFigPng(R = S.wb.figRaster, scale = 300 / 96) {
   const cv = document.createElement('canvas');
   cv.width = Math.round(R.w * scale); cv.height = Math.round(R.h * scale);
   const ctx = cv.getContext('2d');

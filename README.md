@@ -344,9 +344,12 @@ changed) has these tabs:
   the left and kDa marks on the right (the strip reaches the nearest ladder band if none is inside the
   box), and a bar graph per protein: mean ± SD or SEM of all replicates, a dot per replicate, and
   optionally a one-sample t-test of log2(relative intensity) against 0 per lane (* p < 0.05, ** < 0.01,
-  *** < 0.001). Saved at 300 dpi as PNG or TIFF and as SVG (editable in Illustrator, PowerPoint, Word),
-  with a suggested legend and a table of the averages; **Save as CSV** writes every replicate and the
-  averages.
+  *** < 0.001). Saved at 300 or 600 dpi as PNG or TIFF and as SVG (editable in Illustrator, PowerPoint,
+  Word), sized for a journal page (the graphs wrap to stay within two columns, 183 mm; the page shows the
+  printed size, with 7–9 pt text at 100%), with a suggested legend and a table of the averages; **Save as
+  CSV** writes every replicate and the averages. **Uncropped blots** makes the supplementary sheet most
+  journals ask for: every replicate's whole chemiluminescence image with the same contrast as the figure,
+  a red box around the part in the figure, a dashed box around the bands measured, lane numbers and kDa.
 
 Band volumes are measured as ImageJ's gel analyser does: each lane's summed intensity above a straight
 baseline drawn under the band between the empty membrane above and below it (or the median of the box's

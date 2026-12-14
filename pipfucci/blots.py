@@ -219,17 +219,24 @@ def preview_color(path, rotation: float, size: tuple[int, int]) -> bytes:
     return _png(im.resize(size, Image.BILINEAR))
 
 
-def crop_png(path, rotation: float, invert, box, strength: float = 1.0, max_w: int = 1600) -> bytes:
+def crop_png(path, rotation: float, invert, box, strength: float = 1.0, max_w: int = 1600, levels=None) -> bytes:
     """A strip for the figure: the box of the straightened image, dark bands on white, one linear contrast
-    for the whole strip (auto: background to the strongest band; strength > 1 darkens)."""
+    for the whole strip (auto: background to the strongest band; strength > 1 darkens). `levels`: another box
+    whose contrast is used, so an uncropped blot looks exactly like the strip cut from it."""
     from PIL import Image
 
     a, info = straightened(path, rotation)
     x0, y0, x1, y1 = _clip_rect(box, info["width"], info["height"])
     if x1 - x0 < 2 or y1 - y0 < 2:
         raise ValueError("The strip is empty.")
-    sig = (info["full"] - a[y0:y1, x0:x1]) if inverted(info, invert) else a[y0:y1, x0:x1]
-    lo, hi = np.percentile(sig, [2, 99.9])
+    inv = inverted(info, invert)
+    sig = (info["full"] - a[y0:y1, x0:x1]) if inv else a[y0:y1, x0:x1]
+    ref = sig
+    if levels is not None:
+        lx0, ly0, lx1, ly1 = _clip_rect(levels, info["width"], info["height"])
+        if lx1 - lx0 >= 2 and ly1 - ly0 >= 2:
+            ref = (info["full"] - a[ly0:ly1, lx0:lx1]) if inv else a[ly0:ly1, lx0:lx1]
+    lo, hi = np.percentile(ref, [2, 99.9])
     hi = lo + (hi - lo) / max(0.2, float(strength or 1))
     u8 = (255 - np.clip((sig - lo) / max(hi - lo, 1e-6) * 255, 0, 255)).astype(np.uint8)
     im = Image.fromarray(u8)
@@ -392,7 +399,8 @@ def clean_exp(e: dict) -> dict:
               "strength": {k: max(0.3, min(4.0, float(v))) for k, v in (fig.get("strength") or {}).items() if k in pids},
               "error": "sem" if fig.get("error") == "sem" else "sd", "points": bool(fig.get("points", True)),
               "stats": "ttest" if fig.get("stats") == "ttest" else "none",
-              "ladder": fig.get("ladder") if fig.get("ladder") in LADDERS else next(iter(LADDERS))}
+              "ladder": fig.get("ladder") if fig.get("ladder") in LADDERS else next(iter(LADDERS)),
+              "dpi": 600 if fig.get("dpi") == 600 else 300}
     return {"version": 2, "name": str(e.get("name") or "Western blot")[:80].strip() or "Western blot", "lanes": n,
             "names": names, "reference": max(0, min(n - 1, int(e.get("reference") or 0))), "replicates": reps,
             "proteins": proteins, "settings": settings, "data": data, "figure": figure}

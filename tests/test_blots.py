@@ -146,6 +146,10 @@ def test_previews_and_figure_strip(tmp_path):
     assert strip.size == (x1 - x0, y1 - y0)
     darker = Image.open(io.BytesIO(blots.crop_png(path, 0, "auto", ent["rect"], 2.0)))
     assert np.asarray(darker).mean() < np.asarray(strip).mean()
+    # the uncropped blot, with the strip's contrast: its part inside the box is the strip, pixel for pixel
+    whole = np.asarray(Image.open(io.BytesIO(blots.crop_png(path, 0, "auto", [0, 0, w, h], 1.0, max_w=10_000, levels=ent["rect"]))))
+    x0, y0, x1, y1 = blots._clip_rect(ent["rect"], w, h)
+    assert whole.shape == (h, w) and np.array_equal(whole[y0:y1, x0:x1], np.asarray(strip))
 
 
 def test_example_experiment(tmp_path):
@@ -189,4 +193,17 @@ def test_page_endpoints(tmp_path):
     assert an["exp"]["name"] == "Mine 2" and (blots.root() / "Mine 2" / "images").is_dir()
     svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'
     assert server.blot_post("blot_save_figure", {"name": "Mine 2", "fig": "Final figure", "svg": svg})["path"].endswith("Final figure.svg")
+    buf = io.BytesIO()
+    Image.new("RGB", (60, 40), "white").save(buf, "PNG")
+    import base64
+    png = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    r = server.blot_post("blot_save_figure", {"name": "Mine 2", "fig": "Uncropped", "svg": svg, "png": png, "raster": "tif", "dpi": 600})
+    with Image.open(r["path"]) as t:
+        assert r["path"].endswith("Uncropped.tif") and round(t.info["dpi"][0]) == 600
+    e = server.blot_post("blot_load", {"name": "Mine 2"})["exp"]
+    assert e["figure"]["dpi"] == 300
+    e["figure"]["dpi"] = 600
+    assert server.blot_post("blot_save", {"exp": e})["exp"]["figure"]["dpi"] == 600
+    levels = {"lx0": "80", "ly0": "100", "lx1": "620", "ly1": "170"}
+    assert server.blot_get("blot_crop", {"name": "Mine 2", "rep": "0", "pid": "p1", "x0": "0", "y0": "0", "x1": "700", "y1": "300", **levels})[:4] == b"\x89PNG"
     assert server.blot_post("blot_export", {"name": "Mine 2"})["path"].endswith("band intensities.csv")

@@ -465,9 +465,9 @@ def update_now() -> dict:
 FIG_DPI = 300  # the window draws figures at 300/96 of their size on screen, so they print at 300 dpi
 
 
-def raster_files(png: bytes, base: Path, which: str = "png") -> list[Path]:
+def raster_files(png: bytes, base: Path, which: str = "png", dpi: int = FIG_DPI) -> list[Path]:
     """The figure as a picture: PNG, TIFF (LZW, RGB on white, what most journals ask for) or both,
-    tagged 300 dpi so it opens at its intended size."""
+    tagged with its dpi (300 unless asked) so it opens at its intended size."""
     import io as _io
 
     from PIL import Image
@@ -483,11 +483,11 @@ def raster_files(png: bytes, base: Path, which: str = "png") -> list[Path]:
     out = []
     if which in ("png", "both"):
         p = base.with_name(base.name + ".png")
-        im.save(p, format="PNG", dpi=(FIG_DPI, FIG_DPI), optimize=True)
+        im.save(p, format="PNG", dpi=(dpi, dpi), optimize=True)
         out.append(p)
     if which in ("tif", "both"):
         p = base.with_name(base.name + ".tif")
-        im.save(p, format="TIFF", compression="tiff_lzw", dpi=(FIG_DPI, FIG_DPI))
+        im.save(p, format="TIFF", compression="tiff_lzw", dpi=(dpi, dpi))
         out.append(p)
     return out
 
@@ -584,7 +584,8 @@ def blot_post(ep: str, b: dict) -> dict:
             written.append(p)
         if b.get("png"):
             which = b.get("raster") if b.get("raster") in ("png", "tif", "both") else "png"
-            written += raster_files(base64.b64decode(b["png"].split(",", 1)[-1]), out / fn, which)
+            dpi = 600 if int(b.get("dpi") or 300) == 600 else 300
+            written += raster_files(base64.b64decode(b["png"].split(",", 1)[-1]), out / fn, which, dpi)
         if not written:
             raise ValueError("Nothing to save.")
         return {"path": str(written[-1]), "folder": str(out)}
@@ -622,7 +623,8 @@ def blot_get(ep: str, q: dict) -> bytes:
         if not chemi:
             raise ValueError("No chemiluminescence image.")
         box = [float(q[k]) for k in ("x0", "y0", "x1", "y1")]
-        return blots.crop_png(chemi, rot, ent["invert"], box, float(q.get("s") or 1))
+        levels = [float(q[k]) for k in ("lx0", "ly0", "lx1", "ly1")] if "lx0" in q else None
+        return blots.crop_png(chemi, rot, ent["invert"], box, float(q.get("s") or 1), levels=levels)
     raise ValueError("unknown picture")
 
 
